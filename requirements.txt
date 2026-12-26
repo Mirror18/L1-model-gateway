@@ -1,0 +1,8 @@
+# 网关热路径依赖（配置解析用标准库 tomllib，不引入 yaml）
+fastapi>=0.115.0
+uvicorn>=0.34.0
+httpx>=0.28.0
+pydantic>=2.10.0
+
+# 测试
+pytest>=8.3.0
