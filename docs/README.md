@@ -12,5 +12,6 @@
 | `references.md` | 成熟项目借鉴对照：LiteLLM / one-api / new-api / Portkey / Envoy AI Gateway / Helicone，采纳项与不采纳项
 | `config.example.toml` | 网关配置示例：L0 引擎 / Ollama / 云端 OpenAI 兼容后端 + 鉴权/服务/存储/限额/路由项 |
 | `benchmark.md` | P6：网关引入的延迟开销报告（直连 L0 vs 经 L1，TTFT / 总延迟） |
+| `project_report.md` | 项目审查与架构综合报告（基于原理、实现、问题攻坚与实测指标） |
 
 > 父仓库跨层文档：`../../docs/integration.md`（端口/API/环境变量/Trace/冒烟验收）、`../../docs/adr/`。
