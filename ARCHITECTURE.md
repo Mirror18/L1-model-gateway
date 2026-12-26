@@ -61,7 +61,7 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 | 管理 API | `gateway/api/admin.py` | `/admin/keys`、`/admin/usage`、`/admin/costs`、`/admin/backends` | P5 |
 | 应用工厂 | `gateway/api/app.py` | `create_app(config, store) -> FastAPI`；`GET /healthz`；`run_server()` | P4 |
 
-## 3. 关键设计约束（实现前先读 `docs/design.md`）
+## 3. 关键设计约束（实现前先读 `docs/explanation/design.md`）
 
 ### 3.1 请求生命周期（固定顺序）
 
@@ -151,7 +151,8 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 - 错误响应统一 OpenAI 风格：`{"error": {"message": ..., "type": ..., "code": ...}}`。
 - 配置新增 `[limits]`（`default_reserve_tokens`、`rpm_window_s`）与 `[routing]`（`allowed_fails`、
   `fail_window_s`、`cooldown_s`、`max_attempts`）；字段示例见 `docs/config.example.toml`。
-- 设计决策的成熟项目来源见 `docs/references.md`。
+- 设计决策的成熟项目来源见 `docs/explanation/references.md`。
+- 3 表 DDL、索引、字段字典与保留策略见 `docs/reference/database-schema.md`。
 
 ## 4. 禁止黑盒（硬约束）
 
@@ -165,13 +166,14 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 8. **未实现的阶段只用 `__init__.py` 占位并注明阶段**，不创建会被误调用的空壳实现。
 9. **实测数字入档**：延迟开销、吞吐、内存写入 `findings.md` / `benchmark/report.md`，不写估算值。
 
-## 5. 目录规范
+## 5. 目录规范与文档架构
 
 ```
 L1-model-gateway/
 ├── BOUNDARY.md          # 目标、MVP 范围、验收标准、层间契约（父仓库也跟踪）
 ├── ARCHITECTURE.md      # 本文件：架构与依赖约束
 ├── CONVENTIONS.md       # 代码 / 文档 / 测试 / 提交规范
+├── README.md            # 项目概览与文档导航
 ├── task_plan.md         # 阶段计划、执行命令、风险
 ├── findings.md          # 实测事实与数字（带日期）
 ├── progress.md          # 阶段勾选
@@ -187,14 +189,25 @@ L1-model-gateway/
 │   ├── backends/        # P2：base / openai_compat
 │   └── store/           # P1：sqlite
 ├── tests/               # pytest 测试，test_<模块>.py
-├── docs/
-│   ├── README.md        # 文档索引
-│   ├── design.md        # 原理与取舍
-│   ├── references.md    # 成熟项目借鉴对照（来源 → 采纳项 / 不采纳项）
-│   ├── config.example.toml  # 配置示例（L0 / Ollama / 云端）
-│   └── benchmark.md     # P6：网关延迟开销报告（由 benchmark/ 产出数据）
-└── benchmark/           # P6：run.py + report.md（results.json gitignored）
+├── benchmark/           # P6：run.py + report.md（results.json gitignored）
+└── docs/                # Diátaxis 四象限 + phase-reports
+    ├── README.md                    # 文档导航总入口
+    ├── project_report.md            # 项目审查与架构综合报告
+    ├── config.example.toml          # 配置示例（保持原位，测试引用）
+    ├── tutorials/quickstart.md      # 从零上手
+    ├── how-to/                      # issue-manage-keys / configure-backends / query-usage-and-costs
+    ├── reference/                   # api / cli / config / database-schema / benchmark
+    ├── explanation/                 # design / references
+    └── phase-reports/               # P0–P6 四段式阶段报告
 ```
+
+**文档架构约定（Diátaxis 四象限）**：
+- `docs/tutorials/` 教新手走通一条路；`docs/how-to/` 让人完成具体任务；
+- `docs/reference/` 只放可查事实清单（API / CLI / 配置 / 数据库 schema / benchmark 数据说明）；
+- `docs/explanation/` 讲原理与取舍（设计决策、成熟项目借鉴对照）；
+- `docs/phase-reports/` 按阶段记录目标、实现、问题与验收对照；
+- `findings.md` 是唯一实测事实源，配置变化就地更新；
+- 新增文档必须登记到 `docs/README.md` 及对应象限的 `README.md`。
 
 ## 6. 与外层契约的关系
 

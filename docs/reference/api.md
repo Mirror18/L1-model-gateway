@@ -1,0 +1,77 @@
+# L1 模型网关 · HTTP API 参考
+
+> 事实清单，无解说；原理见 [`../explanation/design.md`](../explanation/design.md)，错误码分类取舍见 `ARCHITECTURE.md` §3.2。
+> 默认 `http://127.0.0.1:8100`；`GET /healthz` 免鉴权，其余路由均需鉴权。
+
+## 鉴权规则
+
+| 路由组 | 鉴权方式 |
+|---|---|
+| `/healthz` | 免鉴权 |
+| `/v1/*` | `Authorization: Bearer <sk-aic-...>`（实时查 `api_keys` 表） |
+| `/admin/*` | 设置 `admin_token` 时 `Authorization: Bearer <admin_token>`；未设置时仅允许 loopback（`127.0.0.1` / `::1`） |
+
+## 端点总览
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/healthz` | `200 {"status":"ok"}` |
+| `GET` | `/v1/models` | 聚合所有 enabled 后端的对外模型名（去重排序） |
+| `POST` | `/v1/chat/completions` | OpenAI 兼容对话补全（非流式 + SSE 逐块透传，支持 `tools`/`tool_calls` 透传） |
+| `POST` | `/admin/keys` | 签发 Key（201，明文只返回一次） |
+| `GET` | `/admin/keys` | 列出 Key（`?tenant=`，不含明文与哈希） |
+| `DELETE` | `/admin/keys/{key_id}` | 吊销 Key（立即生效） |
+| `GET` | `/admin/usage` | 用量明细或按 `group_by` 聚合 |
+| `GET` | `/admin/costs` | 成本聚合（默认 `group_by=day`） |
+| `GET` | `/admin/backends` | 后端列表（含内存冷却状态，不含明文密钥） |
+| `PUT` | `/admin/backends` | 以数组原子替换全部后端配置并刷新路由客户端 |
+
+## `POST /v1/chat/completions` 处理顺序
+
+```
+Bearer 鉴权 401 → RPM/日配额检查与预扣 429 → 路由选后端（跳过冷却中的）
+  → 调后端（可用性失败回退 1 级，最多 2 次尝试）
+  → 结算：释放预扣 + 记录 usage/cost → 写 Trace → 返回（流式逐块透传）
+```
+
+- 流式透传时不整段缓冲；客户端未带 `stream_options.include_usage` 时网关内部注入
+  `stream_options={"include_usage": true}` 采集准确 usage，仅含 usage 的末 chunk **不转发**给未请求它的客户端。
+- 流式响应一旦向客户端发出首个字节后不再回退；回退只发生在首字节之前。
+- 透传/生成 `X-Trace-Id`；服务端每请求追加一条 `layer="L1", kind="llm"` 事件到 `$AICODING_TRACE_DIR/trace.jsonl`。
+
+## 管理端点参数
+
+- `/admin/keys` 创建请求体：`tenant`(必填)、`name`、`rpm_limit`(默认 60)、`daily_token_quota`(默认 1000000)；
+  响应含 `key` 明文、`id`、`prefix`、`tenant`、`rpm_limit`、`daily_token_quota`、`status`、`created_at`。
+- `/admin/usage`、`/admin/costs` 过滤参数：`key_id`、`tenant`、`model`、`backend`、`since`、`until`；
+  `group_by` ∈ `key | tenant | model | backend | day`；`/admin/usage` 另支持 `limit`(1–1000，默认 100)、`offset`(默认 0)。
+  响应含 `summary`（token 数、成本、请求数等），明细响应含 `items`，聚合响应含 `rows`。
+- `PUT /admin/backends` 请求体为 `BackendUpsert` 数组，字段与 `BackendRecord` 一致；
+  400 `invalid_backend_config` 表示校验失败或重名。
+
+## 错误体与错误码
+
+统一 OpenAI 风格错误体（上游 4xx 不回退时原样透传原始错误体）：
+
+```json
+{"error": {"message": "...", "type": "...", "code": "..."}}
+```
+
+| HTTP | `code` | 场景 |
+|---:|---|---|
+| 401 | `invalid_api_key` | 缺/错/已吊销客户端 Key |
+| 401 | `admin_unauthorized` | 管理面主令牌缺失或不匹配 |
+| 403 | `admin_token_required` | 未配 `admin_token` 且非 loopback 访问 `/admin/*` |
+| 400 | `invalid_request` | 客户端请求参数错误 |
+| 400 | `invalid_backend_config` | `PUT /admin/backends` 配置非法或重名 |
+| 404 | `key_not_found` | `DELETE /admin/keys/{key_id}` 找不到 Key |
+| 404 | `model_not_found` | 无任何 enabled 候选后端命中请求模型 |
+| 408 | `upstream_client_error` | 上游 408（可回退失败分类之一） |
+| 429 | `rate_limit_exceeded` | 每 Key 滑动窗口 RPM 超限（带 `Retry-After`） |
+| 429 | `quota_exceeded` | 当日 token 配额（含预扣）超限 |
+| 429 | `upstream_rate_limited` | 最后一次上游尝试为 429 |
+| 400/404/422 | 上游原始错误体 | 上游客户端错误，不回退、原样透传 |
+| 502 | `backend_auth_error` | 上游 401/403（后端凭据问题，回退后仍全失败） |
+| 502 | `all_backends_failed` | 候选后端全部不可用 |
+
+其他错误分类见 `gateway/core/router.py:GatewayError` 与 `gateway/api/errors.py`。

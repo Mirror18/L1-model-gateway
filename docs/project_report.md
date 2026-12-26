@@ -2,7 +2,7 @@
 
 > 编写日期：2026-12-26  
 > 审查目标：`L1-model-gateway`（AICoding 分层架构 L1 层）  
-> 关联文档：`BOUNDARY.md` / `ARCHITECTURE.md` / `docs/design.md` / `docs/benchmark.md` / `findings.md`
+> 关联文档：`BOUNDARY.md` / `ARCHITECTURE.md` / `docs/explanation/design.md` / `docs/reference/benchmark.md` / `findings.md`
 
 ---
 

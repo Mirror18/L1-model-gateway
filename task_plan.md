@@ -2,7 +2,7 @@
 
 > 目标见 `BOUNDARY.md`；层间契约见父仓库 `docs/integration.md`。
 > 状态：**P0–P6 全部完成**。66 项测试全绿（含真实 L0 集成）；benchmark TTFT 开销 +7.12 ms
-> （< 50 ms 验收线）；已借鉴 LiteLLM / one-api 等成熟设计（`docs/references.md`）。
+> （< 50 ms 验收线）；已借鉴 LiteLLM / one-api 等成熟设计（`docs/explanation/references.md`）。
 
 ## 架构选型
 
@@ -26,11 +26,12 @@
 ```
 L1-model-gateway/
 ├── BOUNDARY.md           # 父仓库也跟踪
+├── README.md         # 项目概览与文档导航
 ├── ARCHITECTURE.md  CONVENTIONS.md
 ├── task_plan.md  findings.md  progress.md
 ├── gateway/
 │   ├── __init__.py
-│   ├── __main__.py       # python -m gateway serve|check|keys|usage|backends
+│   ├── __main__.py       # python -m gateway serve|check|keys|usage|costs|backends
 │   ├── config.py         # TOML + env 只读配置
 │   ├── api/              # app.py / openai.py / admin.py / trace.py
 │   ├── core/             # auth.py / ratelimit.py / router.py / usage.py / cost.py
@@ -38,10 +39,14 @@ L1-model-gateway/
 │   └── store/            # sqlite.py
 ├── tests/                # test_<模块>.py + stub 后端
 ├── docs/
-│   ├── README.md
-│   ├── design.md
-│   ├── config.example.toml
-│   └── benchmark.md
+│   ├── README.md            # Diátaxis 导航总入口
+│   ├── project_report.md    # 项目审查与架构综合报告
+│   ├── config.example.toml  # 配置示例（保持原位）
+│   ├── tutorials/quickstart.md
+│   ├── how-to/
+│   ├── reference/           # api / cli / config / database-schema / benchmark
+│   ├── explanation/         # design / references
+│   └── phase-reports/       # P0–P6
 └── benchmark/            # run.py + report.md（results.json gitignored）
 ```
 
@@ -49,13 +54,13 @@ L1-model-gateway/
 
 | 阶段 | 内容 | 执行要点 | 验收 |
 |---|---|---|---|
-| P0 | 子 git + 环境勘察 + 架构/文档骨架 | `git init -b main`；写 `.gitignore` / `requirements.txt` / `pytest.ini`；写 `ARCHITECTURE.md`、`CONVENTIONS.md`、`task_plan.md`、`findings.md`、`progress.md`、`docs/README.md`、`docs/design.md`、`docs/config.example.toml`；占位包 `gateway/` | ✅ 子仓库提交；父仓库 clean；文档索引与架构约束齐备 |
+| P0 | 子 git + 环境勘察 + 架构/文档骨架 | `git init -b main`；写 `.gitignore` / `requirements.txt` / `pytest.ini`；写 `ARCHITECTURE.md`、`CONVENTIONS.md`、`task_plan.md`、`findings.md`、`progress.md`、`docs/README.md`、`docs/explanation/design.md`、`docs/config.example.toml`；占位包 `gateway/` | ✅ 子仓库提交；父仓库 clean；文档索引与架构约束齐备 |
 | P1 | 依赖 + 配置 + SQLite 存储 + CLI | `.venv` 装 `requirements.txt`；`config.py`（TOML + env + `[limits]`/`[routing]` + `model_map` 校验）；`store/sqlite.py` 建表与 CRUD；`python -m gateway check` 校验配置/盖章 DB | ✅ `gateway check` 通过；Store 单测（建表/Key/后端/用量 CRUD/聚合）全绿 |
 | P2 | 后端适配 + 模型路由 | `backends/base.py` + `openai_compat.py`（httpx，非流式/SSE 事件级切分）；`core/router.py` 按 `models` + `priority` 选候选、`model_map` 改写上游 model、冷却状态；`GET /v1/models` 聚合 | ✅ stub 后端单测：同网关按模型名路由到 L0 / Ollama / 云端 mock 均成功，模式名映射与未知模型 404 覆盖 |
 | P3 | API Key 鉴权 + 限流配额 | `auth.py`（签发/校验/吊销、SHA-256 存储、绑定 tenant）；`ratelimit.py`（内存滑窗 RPM + 日配额预扣/释放 + 注入时钟）；admin 主令牌 `AICODING_ADMIN_TOKEN` | ✅ 无/错 Key 401；吊销立即 401；RPM 超限 429；日配额超限 429；预扣防并发超卖；时钟注入单测可复现 |
 | P4 | OpenAI 兼容入口 + 流式透传 + Trace | `api/app.py`（`/healthz` + `create_app`）；`api/openai.py`（非流式 + SSE 逐块透传、内部注入 `include_usage`）；`api/trace.py`；`X-Trace-Id` 透传/生成 | ✅ TestClient + stub 后端：非流式/流式协议正确、usage  drained 且不泄漏给未请求方、Trace JSONL 字段齐全 |
 | P5 | 用量/成本统计 + 失败回退 + 管理 API + CLI | `usage.py` / `cost.py`；Router 接入 1 级回退 + 冷却（含管理面状态）；`api/admin.py`（keys/usage/costs/backends，PUT 替换）；CLI `keys` / `usage` / `costs` / `backends` | ✅ 用量与成本查询与手算一致；主后端 503 回退成功且 `attempts=2`；4xx 不回退；冷却生效且全冷却仍尝试；管理 API 全绿 |
-| P6 | 全量测试 + benchmark + 文档收口 + 提交 | 延迟开销 benchmark（直连 L0 vs 经 L1，TTFT/总延迟）；`docs/benchmark.md` + `benchmark/report.md`；对照 BOUNDARY 验收表逐项验证；分阶段 git commit | ✅ 全部测试通过；网关引入延迟 < 50ms（可复现命令 + 原始表）；boundary 验收项逐条有证据；`git status` clean |
+| P6 | 全量测试 + benchmark + 文档收口 + 提交 | 延迟开销 benchmark（直连 L0 vs 经 L1，TTFT/总延迟）；`docs/reference/benchmark.md` + `benchmark/report.md`；对照 BOUNDARY 验收表逐项验证；分阶段 git commit | ✅ 全部测试通过；网关引入延迟 < 50ms（可复现命令 + 原始表）；boundary 验收项逐条有证据；`git status` clean |
 
 ## BOUNDARY 验收对照
 

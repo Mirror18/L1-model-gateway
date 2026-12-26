@@ -19,7 +19,7 @@
 ## 2026-12-26 · 成熟网关项目调研（借鉴设计依据）
 
 调研方式：`curl` 读取 GitHub raw README / LiteLLM 官方文档页 / one-api 源码（本机外网可达，GitHub API 匿名限流 403，
-未使用 API）。完整对照见 `docs/references.md`。
+未使用 API）。完整对照见 `docs/explanation/references.md`。
 
 | 项目 | 实测/读取到的具体机制 |
 |---|---|
@@ -31,7 +31,7 @@
 | Helicone | README：代理式异步日志、cost & latency tracking、开源 LLM 价格库（300+ 模型） |
 
 结论：上述项目的功能交集 = 本项目 BOUNDARY 的 6 项 MVP；企业级能力（多租户计费、控制面、插件、分布式限流）
-均为 BOUNDARY 非目标。已把 9 项可低成本借鉴的机制写入 `ARCHITECTURE.md` / `docs/design.md`（见 `docs/references.md` §2）。
+均为 BOUNDARY 非目标。已把 9 项可低成本借鉴的机制写入 `ARCHITECTURE.md` / `docs/explanation/design.md`（见 `docs/explanation/references.md` §2）。
 
 ## 2026-12-26 · 实现与验收实测
 

@@ -1,8 +1,8 @@
 # L1 模型网关 · 设计原理与取舍
 
 > 目标是**可查的事实之外**的「为什么这样做」：关键决策、被放弃的替代方案、以及 MVP 边界内的让步。
-> 模块/依赖/字段级约束见 `../ARCHITECTURE.md`；成熟项目来源与采纳/不采纳对照见 `references.md`；
-> 实测数字见 `../findings.md` 与 `../benchmark/report.md`。
+> 模块/依赖/字段级约束见 `../../ARCHITECTURE.md`；成熟项目来源与采纳/不采纳对照见 `references.md`；
+> 实测数字见 `../../findings.md` 与 `../../benchmark/report.md`。
 
 ## 1. 定位：编排层，不是推理层
 

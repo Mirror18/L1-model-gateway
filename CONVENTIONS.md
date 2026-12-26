@@ -35,11 +35,14 @@
 
 ## 3. 文档规范
 
-- 全部中文；`docs/README.md` 为文档索引，新增文档必须登记。
+- 全部中文；`docs/README.md` 为 Diátaxis 四象限导航总入口，新增文档必须登记到总索引与对应象限的 `README.md`。
+- 象限职责：`docs/tutorials/`（从零上手）、`docs/how-to/`（具体任务）、`docs/reference/`（可查事实清单：API / CLI / 配置 / 数据库 schema / benchmark 说明）、
+  `docs/explanation/`（原理与取舍、成熟项目借鉴对照）、`docs/phase-reports/`（P0–P6 四段式阶段报告：目标 / 做了什么 / 问题与解决 / 验收对照）。
+- `docs/project_report.md` 为项目审查与架构综合报告；`docs/config.example.toml` 保持 `docs/` 原位（`tests/test_config.py` 硬编码引用）。
 - `findings.md` **只记实测事实与数字**（带日期、命令、结果），不写推测；配置/环境变化就地更新，不另建真相源。
 - `task_plan.md` 记阶段、验收标准、执行命令；`progress.md` 只勾阶段状态。
-- `docs/design.md` 讲原理与取舍（为什么统一 OpenAI 兼容、为什么不回退 4xx、为什么单进程内存限流），不放事实清单。
-- `docs/config.example.toml` 是可复制的配置示例，字段与 `ARCHITECTURE.md` §3.7 表保持一致。
+- `docs/explanation/design.md` 讲原理与取舍（为什么统一 OpenAI 兼容、为什么不回退 4xx、为什么单进程内存限流），不放事实清单；
+  接口、配置、存储事实统一进 `docs/reference/`。
 - 延迟 benchmark 数据写入 `findings.md` / `benchmark/report.md`，必须给可复现命令与原始数据表，不得手写估算值。
 
 ## 4. Git 与提交规范

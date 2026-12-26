@@ -1,7 +1,7 @@
 # L1 网关延迟开销 Benchmark 说明
 
 > 交付物之一：验证 BOUNDARY 验收项「流式响应经网关透传正常，首 token 延迟增加 < 50ms」。
-> 实现原理与取舍见 `design.md` §6；完整数据见 `../benchmark/report.md`。
+> 实现原理与取舍见 `../explanation/design.md` §6；完整数据见 `../../benchmark/report.md`。
 
 ## 测什么
 
@@ -31,4 +31,4 @@ cd /home/mirror/projects/dev/aicoding/L1-model-gateway
 | TTFT | 46.28 ms | 53.40 ms | **+7.12 ms**（< 50 ms，通过） |
 | 总延迟 | 683.70 ms | 683.53 ms | -0.17 ms（噪声内） |
 
-原始采样表、复现命令与限制见 `../benchmark/report.md`。
+原始采样表、复现命令与限制见 `../../benchmark/report.md`。
