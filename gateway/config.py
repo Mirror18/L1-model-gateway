@@ -1,0 +1,215 @@
+"""只读配置：TOML 加载 + 环境变量覆盖 + 基础校验。"""
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+class ConfigError(ValueError):
+    """配置缺失或非法时抛出。"""
+
+
+@dataclass
+class ServerConfig:
+    """HTTP 服务与存储/追踪路径配置。"""
+
+    host: str = "127.0.0.1"
+    port: int = 8100
+    db_path: str = "data/gateway.db"
+    trace_dir: str = "./traces"
+    admin_token: str = ""
+
+
+@dataclass
+class LimitsConfig:
+    """限流与配额预扣配置。"""
+
+    default_reserve_tokens: int = 512
+    rpm_window_s: int = 60
+
+
+@dataclass
+class RoutingConfig:
+    """路由回退与冷却配置。"""
+
+    allowed_fails: int = 3
+    fail_window_s: int = 60
+    cooldown_s: int = 60
+    max_attempts: int = 2
+
+
+@dataclass
+class BackendConfig:
+    """单个 OpenAI 兼容后端配置。api_key 明文不落库（优先用 api_key_env 引用环境变量）。"""
+
+    name: str
+    type: str = "openai"
+    base_url: str = ""
+    api_key: str = ""
+    api_key_env: str = ""
+    models: list[str] = field(default_factory=list)
+    model_map: dict[str, str] = field(default_factory=dict)
+    priority: int = 100
+    timeout_s: float = 60.0
+    price_input_per_1m_usd: float = 0.0
+    price_output_per_1m_usd: float = 0.0
+    enabled: bool = True
+
+    def resolved_api_key(self) -> str:
+        """返回实际调用使用的密钥：优先环境变量，其次显式 api_key。"""
+        if self.api_key_env:
+            return os.environ.get(self.api_key_env, "")
+        return self.api_key
+
+
+@dataclass
+class GatewayConfig:
+    """网关完整只读配置。"""
+
+    server: ServerConfig = field(default_factory=ServerConfig)
+    limits: LimitsConfig = field(default_factory=LimitsConfig)
+    routing: RoutingConfig = field(default_factory=RoutingConfig)
+    backends: list[BackendConfig] = field(default_factory=list)
+    source_path: str | None = None
+
+    @classmethod
+    def load(cls, path: str | Path | None = None) -> "GatewayConfig":
+        """从 TOML 加载配置并应用环境变量覆盖。
+
+        path 解析顺序：参数 > AICODING_GATEWAY_CONFIG > ./gateway.toml（存在才读）。
+        显式传入/环境变量指定的文件不存在时抛 ConfigError；默认路径不存在返回默认配置。
+        """
+        env_path = os.environ.get("AICODING_GATEWAY_CONFIG")
+        explicit = path is not None or bool(env_path)
+        raw_path = Path(path or env_path or "gateway.toml")
+        if not raw_path.exists():
+            if explicit:
+                raise ConfigError(f"配置文件不存在: {raw_path}")
+            cfg = cls()
+            return cls._with_env(cfg)
+        try:
+            with raw_path.open("rb") as f:
+                data = tomllib.load(f)
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigError(f"TOML 解析失败 {raw_path}: {exc}") from exc
+        cfg = cls.from_dict(data, source_path=str(raw_path))
+        return cls._with_env(cfg)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], source_path: str | None = None) -> "GatewayConfig":
+        """从已解析的字典构造配置并校验。"""
+        server_raw = data.get("server") or {}
+        limits_raw = data.get("limits") or {}
+        routing_raw = data.get("routing") or {}
+
+        server = ServerConfig(
+            host=str(server_raw.get("host", "127.0.0.1")),
+            port=int(server_raw.get("port", 8100)),
+            db_path=str(server_raw.get("db_path", "data/gateway.db")),
+            trace_dir=str(server_raw.get("trace_dir", "./traces")),
+            admin_token=str(server_raw.get("admin_token", "")),
+        )
+        limits = LimitsConfig(
+            default_reserve_tokens=int(limits_raw.get("default_reserve_tokens", 512)),
+            rpm_window_s=int(limits_raw.get("rpm_window_s", 60)),
+        )
+        routing = RoutingConfig(
+            allowed_fails=int(routing_raw.get("allowed_fails", 3)),
+            fail_window_s=int(routing_raw.get("fail_window_s", 60)),
+            cooldown_s=int(routing_raw.get("cooldown_s", 60)),
+            max_attempts=int(routing_raw.get("max_attempts", 2)),
+        )
+        backends: list[BackendConfig] = []
+        for item in data.get("backends") or []:
+            backends.append(
+                BackendConfig(
+                    name=str(item.get("name", "")),
+                    type=str(item.get("type", "openai")),
+                    base_url=str(item.get("base_url", "")),
+                    api_key=str(item.get("api_key", "")),
+                    api_key_env=str(item.get("api_key_env", "")),
+                    models=[str(m) for m in (item.get("models") or [])],
+                    model_map={str(k): str(v) for k, v in (item.get("model_map") or {}).items()},
+                    priority=int(item.get("priority", 100)),
+                    timeout_s=float(item.get("timeout_s", 60.0)),
+                    price_input_per_1m_usd=float(item.get("price_input_per_1m_usd", 0.0)),
+                    price_output_per_1m_usd=float(item.get("price_output_per_1m_usd", 0.0)),
+                    enabled=bool(item.get("enabled", True)),
+                )
+            )
+        cfg = cls(
+            server=server,
+            limits=limits,
+            routing=routing,
+            backends=backends,
+            source_path=source_path,
+        )
+        validate_config(cfg)
+        return cfg
+
+    @classmethod
+    def _with_env(cls, cfg: "GatewayConfig") -> "GatewayConfig":
+        """应用 AICODING_* 环境变量覆盖（按字段覆盖服务配置）。"""
+        s = cfg.server
+        if os.environ.get("AICODING_GATEWAY_HOST"):
+            s.host = os.environ["AICODING_GATEWAY_HOST"]
+        if os.environ.get("AICODING_GATEWAY_PORT"):
+            try:
+                s.port = int(os.environ["AICODING_GATEWAY_PORT"])
+            except ValueError as exc:
+                raise ConfigError("AICODING_GATEWAY_PORT 必须是整数") from exc
+        if os.environ.get("AICODING_GATEWAY_DB"):
+            s.db_path = os.environ["AICODING_GATEWAY_DB"]
+        if os.environ.get("AICODING_TRACE_DIR"):
+            s.trace_dir = os.environ["AICODING_TRACE_DIR"]
+        if os.environ.get("AICODING_ADMIN_TOKEN"):
+            s.admin_token = os.environ["AICODING_ADMIN_TOKEN"]
+        validate_config(cfg)
+        return cfg
+
+
+def validate_backend(backend: BackendConfig) -> None:
+    """校验单个后端配置，非法抛 ConfigError。"""
+    if not backend.name:
+        raise ConfigError("后端缺少 name")
+    if backend.type != "openai":
+        raise ConfigError(f"后端 {backend.name}: 仅支持 type='openai'，收到 {backend.type!r}")
+    if not backend.base_url.startswith(("http://", "https://")):
+        raise ConfigError(f"后端 {backend.name}: base_url 必须是 http(s) 地址")
+    if not backend.models:
+        raise ConfigError(f"后端 {backend.name}: models 不能为空")
+    if len(set(backend.models)) != len(backend.models):
+        raise ConfigError(f"后端 {backend.name}: models 存在重复项")
+    unknown = [k for k in backend.model_map if k not in backend.models]
+    if unknown:
+        raise ConfigError(f"后端 {backend.name}: model_map 的键必须是 models 子集: {unknown}")
+    if backend.timeout_s <= 0:
+        raise ConfigError(f"后端 {backend.name}: timeout_s 必须 > 0")
+    if backend.priority < 0:
+        raise ConfigError(f"后端 {backend.name}: priority 不能为负")
+    if backend.price_input_per_1m_usd < 0 or backend.price_output_per_1m_usd < 0:
+        raise ConfigError(f"后端 {backend.name}: 单价不能为负")
+
+
+def validate_config(cfg: GatewayConfig) -> None:
+    """校验整体配置，非法抛 ConfigError。"""
+    if not (0 < cfg.server.port < 65536):
+        raise ConfigError(f"非法端口: {cfg.server.port}")
+    if cfg.limits.default_reserve_tokens <= 0:
+        raise ConfigError("limits.default_reserve_tokens 必须 > 0")
+    if cfg.limits.rpm_window_s <= 0:
+        raise ConfigError("limits.rpm_window_s 必须 > 0")
+    if cfg.routing.allowed_fails <= 0:
+        raise ConfigError("routing.allowed_fails 必须 > 0")
+    if cfg.routing.fail_window_s <= 0 or cfg.routing.cooldown_s <= 0:
+        raise ConfigError("routing.fail_window_s / cooldown_s 必须 > 0")
+    if cfg.routing.max_attempts < 1:
+        raise ConfigError("routing.max_attempts 必须 >= 1")
+    names = [b.name for b in cfg.backends]
+    if len(set(names)) != len(names):
+        raise ConfigError(f"后端名称重复: {names}")
+    for b in cfg.backends:
+        validate_backend(b)
