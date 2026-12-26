@@ -9,7 +9,8 @@
 | `../findings.md` | 实测事实与数字（环境勘察、延迟 benchmark、上游行为） |
 | `../progress.md` | 阶段勾选状态 |
 | `design.md` | 原理与取舍：统一 OpenAI 兼容后端、路由与回退边界、鉴权哈希与即时吊销、内存限流 + 日配额、流式透传与 usage 采集、成本快照、单进程取舍 |
-| `config.example.toml` | 网关配置示例：L0 引擎 / Ollama / 云端 OpenAI 兼容后端 + 鉴权/服务/存储项 |
+| `references.md` | 成熟项目借鉴对照：LiteLLM / one-api / new-api / Portkey / Envoy AI Gateway / Helicone，采纳项与不采纳项
+| `config.example.toml` | 网关配置示例：L0 引擎 / Ollama / 云端 OpenAI 兼容后端 + 鉴权/服务/存储/限额/路由项 |
 | `benchmark.md` | P6：网关引入的延迟开销报告（直连 L0 vs 经 L1，TTFT / 总延迟） |
 
 > 父仓库跨层文档：`../../docs/integration.md`（端口/API/环境变量/Trace/冒烟验收）、`../../docs/adr/`。

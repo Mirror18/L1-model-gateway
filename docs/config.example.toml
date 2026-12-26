@@ -13,6 +13,20 @@ trace_dir = "./traces"
 # 公网部署必须设置，或用环境变量 AICODING_ADMIN_TOKEN 覆盖
 admin_token = ""
 
+[limits]
+# 未提供 max_tokens 时，配额预扣使用的默认 token 数（预扣会在请求结束后释放）
+default_reserve_tokens = 512
+# RPM 滑动窗口（秒）
+rpm_window_s = 60
+
+[routing]
+# 冷却：fail_window_s 窗口内可回退失败达 allowed_fails 次，则冷却 cooldown_s 秒
+allowed_fails = 3
+fail_window_s = 60
+cooldown_s = 60
+# 最多尝试几个候选后端：2 = 1 级回退
+max_attempts = 2
+
 [[backends]]
 name = "l0-local"
 type = "openai"
@@ -20,6 +34,8 @@ base_url = "http://127.0.0.1:8000/v1"
 # 本地后端无需鉴权，留空
 api_key_env = ""
 models = ["qwen3-0.6b"]
+# 可选：对外模型名 -> 上游模型名映射（键必须是 models 子集）
+# model_map = { "qwen3-0.6b" = "qwen3-0.6b" }
 priority = 10
 timeout_s = 120.0
 price_input_per_1m_usd = 0.0

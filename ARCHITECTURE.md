@@ -18,8 +18,8 @@ gateway/api/               HTTP 协议层 + 管理 API + Trace                 [
         ▼
 gateway/core/              网关核心（纯逻辑，与 HTTP / SDK 无关）
   auth.py                  API Key 签发 / 校验 / 吊销（绑定租户）      [P3]
-  ratelimit.py             每 Key 滑动窗口 RPM + 每日 token 配额       [P3]
-  router.py                按模型名选后端 + 失败回退（1 级）           [P2/P5]
+  ratelimit.py             每 Key 滑动窗口 RPM + 每日 token 配额预扣    [P3]
+  router.py                按模型名选后端 + 冷却 + 失败回退（1 级）     [P2/P5]
   usage.py                 请求用量落库与聚合查询                      [P5]
   cost.py                  按后端单价快照计算成本                      [P5]
         ├──────────────▶ gateway/backends/   后端适配（OpenAI 兼容协议） [P2]
@@ -51,9 +51,9 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 | 存储 | `gateway/store/sqlite.py` | `Store`：`init_schema`；keys / backends / usage 的 CRUD 与聚合 | P1 |
 | 后端协议 | `gateway/backends/base.py` | `BackendClient` 协议：`list_models()`、`chat_completion(payload)`、`chat_completion_stream(payload)`；`BackendError` | P2 |
 | 后端实现 | `gateway/backends/openai_compat.py` | `OpenAICompatClient(base_url, api_key, timeout)`，覆盖 L0 / Ollama / 云端 | P2 |
-| 路由 | `gateway/core/router.py` | `Router.candidates(model)`（按 priority 排序）、`Router.chat(...)`（含 1 级回退） | P2/P5 |
+| 路由 | `gateway/core/router.py` | `Router.candidates(model)`（按 priority 排序、冷却跳过）、`Router.chat(...)` / `Router.chat_stream(...)`（含 1 级回退）；`BackendHealth` 冷却状态 | P2/P5 |
 | 鉴权 | `gateway/core/auth.py` | `issue_key(...)` / `verify_key(plaintext)` / `revoke_key(key_id)` | P3 |
-| 限流配额 | `gateway/core/ratelimit.py` | `check_rpm(key_id, limit)`；`check_daily_quota(key_id, limit, today_tokens)` | P3 |
+| 限流配额 | `gateway/core/ratelimit.py` | `check_rpm(key_id, limit)`；`reserve_quota(...)` / `release_quota(...)`（预扣 + 释放） | P3 |
 | 用量 | `gateway/core/usage.py` | `record(usage_row)`；`query(filters)`；`aggregate(...)` | P5 |
 | 成本 | `gateway/core/cost.py` | `compute_cost(prompt_tokens, completion_tokens, price)` | P5 |
 | 追踪 | `gateway/api/trace.py` | `emit_llm_event(...)`，字段遵守 `docs/integration.md` 的 Trace 格式 | P4 |
@@ -66,23 +66,36 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 ### 3.1 请求生命周期（固定顺序）
 
 ```
-鉴权 401 → 限流/配额 429 → 路由选后端 → 调后端（失败回退 1 级）
-  → 记录 usage + cost → 写 Trace → 返回（流式逐块透传）
+鉴权 401 → RPM/配额检查 429 → 配额预扣 → 路由选后端（跳过冷却中的）
+  → 调后端（可用性失败回退 1 级，最多 2 次尝试）
+  → 结算：释放预扣 + 记录 usage/cost → 写 Trace → 返回（流式逐块透传）
 ```
 
-- 限流在调用后端**之前**检查，避免无效上游开销；token 配额在请求**完成后**按实际 usage 记账，
-  下一请求前置校验当日累计。
-- 鉴权失败 / 限流失败也应写一条 Trace（`status="error"`）用于排障。
+- 限流在调用后端**之前**检查，避免无效上游开销；配额采用**预扣 + 结算**（借鉴 one-api
+  `PreConsumeTokenQuota` / `PostConsumeTokenQuota`）：请求前按 `max_tokens`（缺省
+  `limits.default_reserve_tokens`，且不超过配额本身）在内存预留在途 token，完成后释放预扣并按实际
+  usage 记账，防止并发大请求批量超卖。
+- 鉴权失败 / 限流失败 / 后端失败也应写一条 Trace（`status="error"`）用于排障。
 
-### 3.2 路由与回退
+### 3.2 路由、冷却与回退（借鉴 LiteLLM router / one-api 渠道模型）
 
 - 后端统一是「OpenAI 兼容」类型：L0 引擎、Ollama、云端 API 走**同一个** `OpenAICompatClient`。
-- 候选后端 = `enabled` 且 `models` 命中请求的 `model`（支持 `"*"` 通配），按 `priority` 升序。
-- 回退触发条件：连接错误 / 超时 / 上游 5xx / 上游 429（可用性类失败）。
-- **不回退**：上游 4xx 客户端错误（400/401/404 等，是请求本身的问题），直接透传错误。
-- 流式响应**一旦向客户端发出首个字节就不再回退**；回退只发生在首字节之前。
-- MVP 最多尝试 **2 个候选**（1 级回退）；`usage`/Trace 里记录 `backend` 与 `attempts`。
-- 没有任何候选后端 → 404 `model_not_found`。
+- 候选后端 = `enabled` 且 `models` 命中请求的 `model`（支持 `"*"` 通配），按 `priority` 升序（数字小的先试）。
+- **模型名映射**：后端可选 `model_map = {对外名: 上游名}`；命中后把请求体里的 `model` 替换为上游名再发给后端；
+  `model_map` 的键必须是 `models` 的子集（启动校验）。`usage` 同时记录 `requested_model` 与 `upstream_model`。
+- **回退触发条件（按状态码分类，借鉴 one-api `shouldRetry`）**：
+  - 可回退：连接错误 / 超时 / 上游 408 / 429 / 5xx / 上游 **401、403**（说明该后端凭据或权限有问题，属后端问题，
+    不能当成客户端 Key 错误，也不能透传给客户端）；
+  - 不回退：其他 4xx（400/404/422 等，请求本身的问题）→ 原样透传状态码与错误体；
+  - 不回退到同一后端（不做同后端重试，避免重复生成与长尾延迟）。
+- **冷却（cooldown）**：内存记录每个后端在 `routing.fail_window_s` 窗口内的可回退失败次数；
+  达到 `routing.allowed_fails`（默认 3）后进入 `routing.cooldown_s`（默认 60s）冷却。
+  候选排序时冷却中的后端排到未冷却后端之后（不是删除）：若**所有**候选都在冷却，仍按 priority 尝试，
+  不以冷却为由直接失败。任一次成功清空该后端失败计数与冷却状态。冷却状态不持久化，重启清零。
+- **流式响应一旦向客户端发出首个字节就不再回退**；回退只发生在首字节之前（先读到首个事件才算建连成功）。
+- MVP 最多尝试 `routing.max_attempts`（默认 **2** 个候选 = 1 级回退）；`usage`/Trace 记录 `backend` 与 `attempts`。
+- 没有任何 enabled 候选后端 → 404 `model_not_found`；有候选但全部失败 → 429 若最后一次是 429，否则 502
+  （上游 401/403 统一转 502 `backend_auth_error`，不暴露为客户端 401）。
 
 ### 3.3 鉴权与 Key 生命周期
 
@@ -92,9 +105,11 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 
 ### 3.4 限流与配额（MVP 取舍）
 
-- **RPM**：单进程内存滑动窗口（per key deque，60s），超限返回 429 `rate_limit_exceeded` + `Retry-After`。
-- **每日 token 配额**：从 `usage` 表按 UTC 自然日 `SUM(prompt_tokens + completion_tokens)` 聚合，
-  下一请求前检查，超限返回 429 `quota_exceeded`。
+- **RPM**：单进程内存滑动窗口（per key deque，`limits.rpm_window_s` 默认 60s），
+  超限返回 429 `rate_limit_exceeded` + `Retry-After`。
+- **每日 token 配额**：已用 token 从 `usage` 表按 UTC 自然日 `SUM(prompt_tokens + completion_tokens)` 聚合；
+  请求前预扣（见 §3.1），校验 `当日已用 + 在途预扣 + 本次预扣 > 配额` 则返回 429 `quota_exceeded`。
+  `rpm_limit <= 0` 或 `daily_token_quota <= 0` 视为不限（借鉴 one-api `UnlimitedQuota`），便于本地开发 Key。
 - MVP 明确接受单进程内存/单文件 SQLite；Redis 分布式限流与 PostgreSQL 属于后续迭代，不在 MVP 内。
 
 ### 3.5 流式透传与用量
@@ -116,20 +131,27 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 | 表 | 关键列 |
 |---|---|
 | `api_keys` | `id`(PK, `key_xxx`), `key_hash`(UNIQUE), `prefix`, `tenant`, `name`, `rpm_limit`, `daily_token_quota`, `status`(active/revoked), `created_at`, `revoked_at` |
-| `backends` | `name`(PK), `type`(openai), `base_url`, `api_key_env`, `api_key`, `models`(JSON), `priority`, `timeout_s`, `price_input_per_1m_usd`, `price_output_per_1m_usd`, `enabled` |
-| `usage` | `id`(PK autoinc), `ts`, `trace_id`, `key_id`, `tenant`, `model`, `backend`, `prompt_tokens`, `completion_tokens`, `latency_ms`, `ttft_ms`, `status`, `error`, `cost_usd`, `attempts`, `stream` |
+| `backends` | `name`(PK), `type`(openai), `base_url`, `api_key_env`, `api_key`, `models`(JSON), `model_map`(JSON), `priority`, `timeout_s`, `price_input_per_1m_usd`, `price_output_per_1m_usd`, `enabled` |
+| `usage` | `id`(PK autoinc), `ts`, `trace_id`, `key_id`, `tenant`, `requested_model`, `upstream_model`, `backend`, `prompt_tokens`, `completion_tokens`, `latency_ms`, `ttft_ms`, `status`, `error`, `cost_usd`, `attempts`, `stream` |
 
 - `usage` 建索引：`(ts)`、`(key_id, ts)`、`(tenant, ts)`，支撑 `/admin/usage`、`/admin/costs` 聚合查询。
 - 后端配置启动时从 TOML **seed** 进 DB（同名已存在则保留 DB 值，`PUT /admin/backends` 改 DB）。
+  `PUT /admin/backends` 用请求体中的完整后端列表原子替换（借鉴 LiteLLM 配置 vs DB 所有权，但取简化版：
+  seed 之后 DB 是运行态真相源，TOML 只提供初始值）。`GET /admin/backends` 额外返回内存冷却状态
+  （`cooldown_remaining_s` / `failing_count`），不落库。
 
 ### 3.8 追踪与层间契约
 
-- 端口 `8100`；`GET /healthz` → `200 {"status":"ok"}`；`GET /v1/models`、`POST /v1/chat/completions`。
+- 端口 `8100`；`GET /healthz` → `200 {"status":"ok"}`（免鉴权）；`GET /v1/models`、
+  `POST /v1/chat/completions` 要求 `Authorization: Bearer <Key>`。
 - 透传上游 `X-Trace-Id`；缺失时生成 `tr_<16hex>` 并下传给后端与响应头。
 - 每请求追加一条 JSONL 到 `$AICODING_TRACE_DIR/trace.jsonl`（默认 `./traces/`），
   `layer="L1"`、`kind="llm"`、字段与 `docs/integration.md` 完全一致，
-  `attrs` 至少含 `backend`、`key_id`、`tenant`、`stream`、`ttft_ms`、`attempts`。
+  `attrs` 至少含 `backend`、`upstream_model`、`key_id`、`tenant`、`stream`、`ttft_ms`、`attempts`。
 - 错误响应统一 OpenAI 风格：`{"error": {"message": ..., "type": ..., "code": ...}}`。
+- 配置新增 `[limits]`（`default_reserve_tokens`、`rpm_window_s`）与 `[routing]`（`allowed_fails`、
+  `fail_window_s`、`cooldown_s`、`max_attempts`）；字段示例见 `docs/config.example.toml`。
+- 设计决策的成熟项目来源见 `docs/references.md`。
 
 ## 4. 禁止黑盒（硬约束）
 
@@ -138,7 +160,7 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 3. **流式不缓冲**：禁止把 SSE 收集成完整响应再返回。
 4. **不在 `core/` import `fastapi` 或 `httpx`**；禁止在 `api/` 里写 SQL 或直连后端。
 5. **鉴权/限流不缓存到绕过吊销**：Key 校验必须实时查 DB；禁止把明文 Key 写入 DB 或日志。
-6. **不硬编码**端口、DB 路径、密钥、单价：走 `gateway.toml` / 环境变量 / CLI 参数。
+6. **不硬编码**端口、DB 路径、密钥、单价、冷却/配额阈值：走 `gateway.toml` / 环境变量 / CLI 参数。
 7. **新模块必须配断言测试**：状态码、路由命中、配额拒绝、成本数值、回退路径，不接受「跑起来没报错」。
 8. **未实现的阶段只用 `__init__.py` 占位并注明阶段**，不创建会被误调用的空壳实现。
 9. **实测数字入档**：延迟开销、吞吐、内存写入 `findings.md` / `benchmark/report.md`，不写估算值。
@@ -168,6 +190,7 @@ L1-model-gateway/
 ├── docs/
 │   ├── README.md        # 文档索引
 │   ├── design.md        # 原理与取舍
+│   ├── references.md    # 成熟项目借鉴对照（来源 → 采纳项 / 不采纳项）
 │   ├── config.example.toml  # 配置示例（L0 / Ollama / 云端）
 │   └── benchmark.md     # P6：网关延迟开销报告（由 benchmark/ 产出数据）
 └── benchmark/           # P6：run.py + report.md（results.json gitignored）
