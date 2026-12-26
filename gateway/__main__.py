@@ -228,16 +228,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     # keys
     p_keys = sub.add_parser("keys", help="管理 API Key")
-    add_config(p_keys)
     keys_sub = p_keys.add_subparsers(dest="keys_cmd", required=True)
     k_create = keys_sub.add_parser("create", help="签发 Key（明文只输出一次）")
+    add_config(k_create)
     k_create.add_argument("--tenant", required=True)
     k_create.add_argument("--name", default="")
     k_create.add_argument("--rpm", type=int, default=60)
     k_create.add_argument("--daily-quota", type=int, default=1_000_000)
     k_list = keys_sub.add_parser("list", help="列出 Key")
+    add_config(k_list)
     k_list.add_argument("--tenant", default=None)
     k_revoke = keys_sub.add_parser("revoke", help="吊销 Key")
+    add_config(k_revoke)
     k_revoke.add_argument("key_id")
     p_keys.set_defaults(func=_cmd_keys)
 
@@ -261,10 +263,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     # backends
     p_backends = sub.add_parser("backends", help="查看/替换后端配置")
-    add_config(p_backends)
     backends_sub = p_backends.add_subparsers(dest="backends_cmd", required=True)
-    backends_sub.add_parser("list", help="列出后端")
+    b_list = backends_sub.add_parser("list", help="列出后端")
+    add_config(b_list)
     b_set = backends_sub.add_parser("set", help="用 JSON 数组原子替换后端列表")
+    add_config(b_set)
     b_set.add_argument("file")
     p_backends.set_defaults(func=_cmd_backends)
 

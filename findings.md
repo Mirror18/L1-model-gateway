@@ -33,6 +33,22 @@
 结论：上述项目的功能交集 = 本项目 BOUNDARY 的 6 项 MVP；企业级能力（多租户计费、控制面、插件、分布式限流）
 均为 BOUNDARY 非目标。已把 9 项可低成本借鉴的机制写入 `ARCHITECTURE.md` / `docs/design.md`（见 `docs/references.md` §2）。
 
+## 2026-12-26 · 实现与验收实测
+
+| 项 | 命令 | 实测结果 |
+|---|---|---|
+| 依赖安装 | `.venv/bin/pip install -r requirements.txt` | fastapi 0.168.5、httpx 0.29.0、pydantic 2.14.4、pytest 9.2.0、pytest-asyncio 已安装；venv 独立（不复用 L0 .venv） |
+| 单元/接口测试 | `.venv/bin/python -m pytest -q` | **66 passed**（含 1 个真实 L0 集成测试；1 条 starlette TestClient httpx 弃用警告） |
+| 真实 L0 集成 | `tests/test_integration_l0.py` | 经 L1 的非流式与流式（SSE）请求均 200；usage 记录 `backend=l0-local`、tokens>0、cost=0、`ttft_ms` 非空；Trace 2 条均 `layer=L1` |
+| 配置校验 | `.venv/bin/python -m gateway check --config docs/config.example.toml` | `status=ok`，seed 3 个后端（l0-local/ollama-local/cloud-openai） |
+| 延迟 benchmark | `.venv/bin/python benchmark/run.py --samples 5` | 直连 vs 经 L1：TTFT 中位数 46.28 → 53.40 ms（**+7.12 ms** < 50 ms，pass）；总延迟 683.70 → 683.53 ms（-0.17 ms）；每请求 20 chunks |
+
+注意事项：
+- 本机同时有另一会话在调整 L0 目录结构（已从 `l0/` 改为根级 `api/`、`cli.py` 等），
+  L1 只依赖 HTTP 契约（`:8000/v1/*`），因此不受影响；集成测试仅需 L0 在 `:8000` 可达。
+- TestClient 跑真实 httpx 连接池时需用 `with TestClient(app)`（单事件循环），否则第二个请求会报
+  `Event loop is closed`；stub 后端不受此限。
+
 ## 2026-12-25 · 父仓库层间契约（参考事实）
 
 - 端口约定：L1 = `8100`；L0 = `8000`。

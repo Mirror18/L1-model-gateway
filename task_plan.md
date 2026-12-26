@@ -1,8 +1,8 @@
 # L1 模型网关 · 执行计划
 
 > 目标见 `BOUNDARY.md`；层间契约见父仓库 `docs/integration.md`。
-> 状态：P0 完成（子 git + 架构/规范/文档骨架）；已完成成熟项目调研并借鉴设计（`docs/references.md`），
-> 待开始 P1。
+> 状态：**P0–P6 全部完成**。66 项测试全绿（含真实 L0 集成）；benchmark TTFT 开销 +7.12 ms
+> （< 50 ms 验收线）；已借鉴 LiteLLM / one-api 等成熟设计（`docs/references.md`）。
 
 ## 架构选型
 
@@ -56,6 +56,18 @@ L1-model-gateway/
 | P4 | OpenAI 兼容入口 + 流式透传 + Trace | `api/app.py`（`/healthz` + `create_app`）；`api/openai.py`（非流式 + SSE 逐块透传、内部注入 `include_usage`）；`api/trace.py`；`X-Trace-Id` 透传/生成 | ✅ TestClient + stub 后端：非流式/流式协议正确、usage  drained 且不泄漏给未请求方、Trace JSONL 字段齐全 |
 | P5 | 用量/成本统计 + 失败回退 + 管理 API + CLI | `usage.py` / `cost.py`；Router 接入 1 级回退 + 冷却（含管理面状态）；`api/admin.py`（keys/usage/costs/backends，PUT 替换）；CLI `keys` / `usage` / `costs` / `backends` | ✅ 用量与成本查询与手算一致；主后端 503 回退成功且 `attempts=2`；4xx 不回退；冷却生效且全冷却仍尝试；管理 API 全绿 |
 | P6 | 全量测试 + benchmark + 文档收口 + 提交 | 延迟开销 benchmark（直连 L0 vs 经 L1，TTFT/总延迟）；`docs/benchmark.md` + `benchmark/report.md`；对照 BOUNDARY 验收表逐项验证；分阶段 git commit | ✅ 全部测试通过；网关引入延迟 < 50ms（可复现命令 + 原始表）；boundary 验收项逐条有证据；`git status` clean |
+
+## BOUNDARY 验收对照
+
+| 验收项 | 实现 | 证据（测试 / 实测） |
+|---|---|---|
+| 路由：同一网关按模型名分别路由 L0/Ollama/云端 | `core/router.py` + `backends/openai_compat.py` + `model_map` | `tests/test_router.py::test_route_by_model_name_to_three_backends`、`test_model_map_rewrites_upstream_model`；`tests/test_integration_l0.py` 真实 L0；Ollama/云端用 stub（本机未安装/无 Key） |
+| 鉴权：无/错 Key 401，吊销立即失效 | `core/auth.py` SHA-256 + 实时查库 | `tests/test_api.py::test_admin_key_lifecycle_and_immediate_revocation`、`tests/test_auth.py` |
+| 限流：超 RPM 429；超日配额 429 | `core/ratelimit.py` 滑动窗口 + 预扣 | `test_rpm_limit_returns_429_with_retry_after`、`test_daily_token_quota_pre_reserve_and_reject`、`tests/test_ratelimit.py` |
+| 统计：token/耗时/成本可查且与手算一致 | `core/cost.py` + `core/usage.py` + `/admin/usage` `/admin/costs` | `test_non_stream_success_records_usage_cost_and_trace`（成本 0.002 手算）、`test_admin_usage_filters_aggregate_and_costs` |
+| 回退：主后端停机自动回退并成功 | `Router.chat/chat_stream` + 冷却 | `test_non_stream_fallback_records_attempts_and_backend_cost`（attempts=2）、`test_stream_fallback_before_first_byte_and_4xx_no_fallback`、`test_cooldown_visible_in_admin_backends` |
+| 流式：透传正常，TTFT 增加 < 50ms | `api/openai.py` SSE 逐事件透传 | `test_stream_passthrough_hides_usage_chunk_by_default` 等；`benchmark/report.md`：TTFT 46.28→53.40 ms（+7.12 ms） |
+| 管理 API + CLI | `api/admin.py` + `__main__.py` | `tests/test_api.py` 管理面用例、`tests/test_cli.py`、`gateway check` |
 
 ## 风险与对策
 
