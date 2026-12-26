@@ -1,0 +1,161 @@
+"""测试用后端 stub：不发起真实网络请求。"""
+from __future__ import annotations
+
+import json
+from typing import Any, AsyncIterator, Callable
+
+from gateway.backends.base import BackendError
+from gateway.config import BackendConfig, RoutingConfig
+from gateway.core.router import Router
+from gateway.store.sqlite import BackendRecord, Store
+
+
+def sse_event(obj: Any) -> str:
+    """构造一个 SSE data 事件文本。"""
+    return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
+
+
+def default_completion(model: str = "m", content: str = "ok", prompt: int = 3, completion: int = 4):
+    """构造 OpenAI 风格非流式响应体。"""
+    return {
+        "id": "chatcmpl-test",
+        "object": "chat.completion",
+        "model": model,
+        "choices": [
+            {"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}
+        ],
+        "usage": {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": prompt + completion,
+        },
+    }
+
+
+def default_stream_events(text: str = "hi", prompt: int = 3, completion: int = 4) -> list[str]:
+    """构造一段含内容 chunk、usage chunk 与 [DONE] 的 SSE 事件列表。"""
+    return [
+        sse_event({"id": "c1", "object": "chat.completion.chunk", "model": "m",
+                   "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]}),
+        sse_event({"id": "c1", "object": "chat.completion.chunk", "model": "m",
+                   "choices": [], "usage": {"prompt_tokens": prompt, "completion_tokens": completion,
+                                            "total_tokens": prompt + completion}}),
+        "data: [DONE]\n\n",
+    ]
+
+
+class FakeClient:
+    """可编排返回值的后端客户端 stub。
+
+    chat_script / stream_script 的元素可以是：
+      - dict / list[str]：直接作为结果；
+      - BackendError：触发一次失败；
+      - callable(payload) -> 结果或 BackendError。
+    脚本耗尽后使用 default_* 行为。
+    """
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        chat_script: list[Any] | None = None,
+        stream_script: list[Any] | None = None,
+        models: list[str] | None = None,
+    ) -> None:
+        self.name = name
+        self.models = models or []
+        self.chat_script = list(chat_script or [])
+        self.stream_script = list(stream_script or [])
+        self.calls: list[dict[str, Any]] = []
+        self.closed = False
+
+    @staticmethod
+    def _resolve(item: Any, payload: dict[str, Any]) -> Any:
+        if callable(item):
+            item = item(payload)
+        if isinstance(item, BackendError):
+            raise item
+        return item
+
+    async def list_models(self) -> list[str]:
+        return list(self.models)
+
+    async def chat_completion(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append(dict(payload))
+        if self.chat_script:
+            item = self._resolve(self.chat_script.pop(0), payload)
+            return item
+        return default_completion(model=str(payload.get("model", "m")))
+
+    async def chat_completion_stream(self, payload: dict[str, Any]) -> AsyncIterator[str]:
+        self.calls.append(dict(payload))
+        if self.stream_script:
+            item = self._resolve(self.stream_script.pop(0), payload)
+            events = item
+        else:
+            events = default_stream_events()
+        for ev in events:
+            yield ev
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def make_store(tmp_path, backends: list[BackendConfig]) -> Store:
+    """建临时 DB 并 seed 后端。"""
+    store = Store(str(tmp_path / "gateway.db"))
+    store.init_schema()
+    store.seed_backends(backends)
+    return store
+
+
+def make_router(
+    tmp_path,
+    backends: list[BackendConfig],
+    clients: dict[str, FakeClient],
+    *,
+    routing: RoutingConfig | None = None,
+    clock: Callable[[], float] | None = None,
+) -> tuple[Router, Store]:
+    """用 FakeClient 工厂构造 Router。"""
+    store = make_store(tmp_path, backends)
+    kwargs: dict[str, Any] = {
+        "client_factory": lambda rec: clients[rec.name],
+    }
+    if routing is not None:
+        kwargs["routing"] = routing
+    else:
+        kwargs["routing"] = RoutingConfig()
+    if clock is not None:
+        kwargs["clock"] = clock
+    router = Router(store, **kwargs)
+    return router, store
+
+
+def backend(
+    name: str,
+    models: list[str],
+    *,
+    priority: int = 10,
+    enabled: bool = True,
+    model_map: dict[str, str] | None = None,
+    price_input: float = 0.0,
+    price_output: float = 0.0,
+    base_url: str | None = None,
+) -> BackendConfig:
+    """构造测试用 BackendConfig。"""
+    return BackendConfig(
+        name=name,
+        base_url=base_url or f"http://127.0.0.1:9/{name}/v1",
+        models=models,
+        model_map=model_map or {},
+        priority=priority,
+        enabled=enabled,
+        price_input_per_1m_usd=price_input,
+        price_output_per_1m_usd=price_output,
+    )
+
+
+def records(store: Store) -> list[BackendRecord]:
+    """按存储顺序返回后端记录。"""
+    return store.list_backends()
