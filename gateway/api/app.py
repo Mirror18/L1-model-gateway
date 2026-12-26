@@ -1,0 +1,62 @@
+"""应用工厂：组装依赖、注册路由、/healthz 与统一错误处理。"""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from typing import Any, Callable
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from gateway.api import admin, openai
+from gateway.api.context import AppContext
+from gateway.core.ratelimit import RateLimiter
+from gateway.core.router import GatewayError, Router
+from gateway.store.sqlite import Store
+
+
+def create_app(
+    config,
+    *,
+    store: Store | None = None,
+    client_factory: Callable[..., Any] | None = None,
+    clock: Callable[[], float] | None = None,
+) -> FastAPI:
+    """创建 FastAPI 应用：初始化 schema、seed 后端、注入依赖。
+
+    测试可传 store / client_factory / clock 替换真实 SQLite 与后端客户端。
+    """
+    store = store or Store(config.server.db_path)
+    store.init_schema()
+    store.seed_backends(config.backends)
+
+    limiter = RateLimiter(rpm_window_s=config.limits.rpm_window_s)
+    router_kwargs: dict[str, Any] = {}
+    if client_factory is not None:
+        router_kwargs["client_factory"] = client_factory
+    if clock is not None:
+        router_kwargs["clock"] = clock
+    router_obj = Router(store, config.routing, **router_kwargs)
+
+    ctx = AppContext(config=config, store=store, limiter=limiter, router=router_obj)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        yield
+        await ctx.router.aclose()
+
+    app = FastAPI(title="L1 Model Gateway", version="0.1.0", lifespan=lifespan)
+    app.state.ctx = ctx
+
+    @app.exception_handler(GatewayError)
+    async def _gateway_error_handler(request: Request, exc: GatewayError) -> JSONResponse:
+        from gateway.api.errors import gateway_error_response
+
+        return gateway_error_response(exc)
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    app.include_router(openai.router)
+    app.include_router(admin.router)
+    return app
