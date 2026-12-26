@@ -10,13 +10,6 @@ from gateway.config import ConfigError, GatewayConfig
 from gateway.store.sqlite import Store
 
 
-def _split_csv(value: str | None) -> list[str] | None:
-    """把逗号分隔参数拆成列表（用于参数透传，保持顺序）。"""
-    if not value:
-        return None
-    return [v.strip() for v in value.split(",") if v.strip()] or None
-
-
 def _load_config(args: argparse.Namespace) -> GatewayConfig:
     return GatewayConfig.load(args.config)
 
