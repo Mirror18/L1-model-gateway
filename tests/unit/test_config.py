@@ -13,7 +13,7 @@ from gateway.config import (
     validate_config,
 )
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "docs" / "config.example.toml"
+EXAMPLE = Path(__file__).resolve().parents[2] / "docs" / "config.example.toml"
 
 
 def test_load_example_toml():
@@ -142,7 +142,7 @@ def test_dotenv_file_provides_local_fallback():
     """层根目录 .env 存在并包含数据库/Redis/Trace 默认兜底配置。"""
     from gateway.config import _dotenv_values
 
-    env_file = Path(__file__).resolve().parents[1] / ".env"
+    env_file = Path(__file__).resolve().parents[2] / ".env"
     assert env_file.is_file()
     values = _dotenv_values()
     assert values["AICODING_L1_DATABASE_URL"].startswith(("postgresql://", "postgres://"))
