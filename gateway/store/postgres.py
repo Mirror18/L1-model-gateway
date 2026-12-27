@@ -40,7 +40,9 @@ class ApiKeyRecord:
     tenant: str
     name: str = ""
     rpm_limit: int = 60
+    tpm_limit: int = 0
     daily_token_quota: int = 1_000_000
+    daily_cost_budget_usd: float = 0.0
     status: str = "active"
     created_at: str = ""
     revoked_at: str | None = None
@@ -53,7 +55,9 @@ class ApiKeyRecord:
             "tenant": self.tenant,
             "name": self.name,
             "rpm_limit": self.rpm_limit,
+            "tpm_limit": self.tpm_limit,
             "daily_token_quota": self.daily_token_quota,
+            "daily_cost_budget_usd": self.daily_cost_budget_usd,
             "status": self.status,
             "created_at": self.created_at,
             "revoked_at": self.revoked_at,
@@ -72,6 +76,7 @@ class BackendRecord:
     models: list[str] = field(default_factory=list)
     model_map: dict[str, str] = field(default_factory=dict)
     priority: int = 100
+    weight: int = 1
     timeout_s: float = 60.0
     price_input_per_1m_usd: float = 0.0
     price_output_per_1m_usd: float = 0.0
@@ -89,6 +94,7 @@ class BackendRecord:
             models=list(b.models),
             model_map=dict(b.model_map),
             priority=b.priority,
+            weight=b.weight,
             timeout_s=b.timeout_s,
             price_input_per_1m_usd=b.price_input_per_1m_usd,
             price_output_per_1m_usd=b.price_output_per_1m_usd,
@@ -106,6 +112,7 @@ class BackendRecord:
             models=list(self.models),
             model_map=dict(self.model_map),
             priority=self.priority,
+            weight=self.weight,
             timeout_s=self.timeout_s,
             price_input_per_1m_usd=self.price_input_per_1m_usd,
             price_output_per_1m_usd=self.price_output_per_1m_usd,
@@ -129,6 +136,7 @@ class BackendRecord:
             "models": list(self.models),
             "model_map": dict(self.model_map),
             "priority": self.priority,
+            "weight": self.weight,
             "timeout_s": self.timeout_s,
             "price_input_per_1m_usd": self.price_input_per_1m_usd,
             "price_output_per_1m_usd": self.price_output_per_1m_usd,
@@ -281,8 +289,9 @@ class Store:
                 cur = conn.execute(
                     """INSERT INTO backends
                        (name, type, base_url, api_key, api_key_env, models, model_map,
-                        priority, timeout_s, price_input_per_1m_usd, price_output_per_1m_usd, enabled)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        priority, weight, timeout_s, price_input_per_1m_usd,
+                        price_output_per_1m_usd, enabled)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT (name) DO NOTHING""",
                     (
                         rec.name,
@@ -293,6 +302,7 @@ class Store:
                         Jsonb(rec.models),
                         Jsonb(rec.model_map),
                         rec.priority,
+                        rec.weight,
                         rec.timeout_s,
                         rec.price_input_per_1m_usd,
                         rec.price_output_per_1m_usd,
@@ -308,26 +318,7 @@ class Store:
             with conn.transaction():
                 conn.execute("DELETE FROM backends")
                 for rec in backends:
-                    conn.execute(
-                        """INSERT INTO backends
-                           (name, type, base_url, api_key, api_key_env, models, model_map,
-                            priority, timeout_s, price_input_per_1m_usd, price_output_per_1m_usd, enabled)
-                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                        (
-                            rec.name,
-                            rec.type,
-                            rec.base_url,
-                            rec.api_key,
-                            rec.api_key_env,
-                            Jsonb(rec.models),
-                            Jsonb(rec.model_map),
-                            rec.priority,
-                            rec.timeout_s,
-                            rec.price_input_per_1m_usd,
-                            rec.price_output_per_1m_usd,
-                            rec.enabled,
-                        ),
-                    )
+                    self._insert_backend(conn, rec)
 
     def _row_to_backend(self, row: dict[str, Any]) -> BackendRecord:
         return BackendRecord(
@@ -339,6 +330,7 @@ class Store:
             models=_json_value(row["models"]) or [],
             model_map=_json_value(row["model_map"]) or {},
             priority=row["priority"],
+            weight=row.get("weight", 1),
             timeout_s=row["timeout_s"],
             price_input_per_1m_usd=row["price_input_per_1m_usd"],
             price_output_per_1m_usd=row["price_output_per_1m_usd"],
@@ -357,6 +349,92 @@ class Store:
             row = conn.execute("SELECT * FROM backends WHERE name = %s", (name,)).fetchone()
         return self._row_to_backend(row) if row else None
 
+    @staticmethod
+    def _insert_backend(conn: Any, rec: BackendRecord) -> None:
+        conn.execute(
+            """INSERT INTO backends
+               (name, type, base_url, api_key, api_key_env, models, model_map,
+                priority, weight, timeout_s, price_input_per_1m_usd,
+                price_output_per_1m_usd, enabled)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+            (
+                rec.name,
+                rec.type,
+                rec.base_url,
+                rec.api_key,
+                rec.api_key_env,
+                Jsonb(rec.models),
+                Jsonb(rec.model_map),
+                rec.priority,
+                rec.weight,
+                rec.timeout_s,
+                rec.price_input_per_1m_usd,
+                rec.price_output_per_1m_usd,
+                rec.enabled,
+            ),
+        )
+
+    def create_backend(self, rec: BackendRecord) -> bool:
+        """新增单个后端；同名已存在返回 False。"""
+        with self._pool.connection() as conn:
+            cur = conn.execute(
+                """INSERT INTO backends
+                   (name, type, base_url, api_key, api_key_env, models, model_map,
+                    priority, weight, timeout_s, price_input_per_1m_usd,
+                    price_output_per_1m_usd, enabled)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT (name) DO NOTHING""",
+                (
+                    rec.name,
+                    rec.type,
+                    rec.base_url,
+                    rec.api_key,
+                    rec.api_key_env,
+                    Jsonb(rec.models),
+                    Jsonb(rec.model_map),
+                    rec.priority,
+                    rec.weight,
+                    rec.timeout_s,
+                    rec.price_input_per_1m_usd,
+                    rec.price_output_per_1m_usd,
+                    rec.enabled,
+                ),
+            )
+            return cur.rowcount > 0
+
+    def update_backend(self, rec: BackendRecord) -> bool:
+        """按 name 全量更新后端（保留原 api_key 由调用方合并）；不存在返回 False。"""
+        with self._pool.connection() as conn:
+            cur = conn.execute(
+                """UPDATE backends SET type = %s, base_url = %s, api_key = %s,
+                       api_key_env = %s, models = %s, model_map = %s, priority = %s,
+                       weight = %s, timeout_s = %s, price_input_per_1m_usd = %s,
+                       price_output_per_1m_usd = %s, enabled = %s
+                   WHERE name = %s""",
+                (
+                    rec.type,
+                    rec.base_url,
+                    rec.api_key,
+                    rec.api_key_env,
+                    Jsonb(rec.models),
+                    Jsonb(rec.model_map),
+                    rec.priority,
+                    rec.weight,
+                    rec.timeout_s,
+                    rec.price_input_per_1m_usd,
+                    rec.price_output_per_1m_usd,
+                    rec.enabled,
+                    rec.name,
+                ),
+            )
+            return cur.rowcount > 0
+
+    def delete_backend(self, name: str) -> bool:
+        """删除后端；不存在返回 False。"""
+        with self._pool.connection() as conn:
+            cur = conn.execute("DELETE FROM backends WHERE name = %s", (name,))
+            return cur.rowcount > 0
+
     # ------------------------------------------------------------------ api keys
     def create_key(self, record: ApiKeyRecord) -> None:
         """插入一条 Key 记录。"""
@@ -365,9 +443,9 @@ class Store:
         with self._pool.connection() as conn:
             conn.execute(
                 """INSERT INTO api_keys
-                   (id, key_hash, prefix, tenant, name, rpm_limit, daily_token_quota,
-                    status, created_at, revoked_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                   (id, key_hash, prefix, tenant, name, rpm_limit, tpm_limit,
+                    daily_token_quota, daily_cost_budget_usd, status, created_at, revoked_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (
                     record.id,
                     record.key_hash,
@@ -375,7 +453,9 @@ class Store:
                     record.tenant,
                     record.name,
                     record.rpm_limit,
+                    record.tpm_limit,
                     record.daily_token_quota,
+                    record.daily_cost_budget_usd,
                     record.status,
                     record.created_at,
                     record.revoked_at,
@@ -390,7 +470,9 @@ class Store:
             tenant=row["tenant"],
             name=row["name"],
             rpm_limit=row["rpm_limit"],
+            tpm_limit=row.get("tpm_limit", 0),
             daily_token_quota=row["daily_token_quota"],
+            daily_cost_budget_usd=float(row.get("daily_cost_budget_usd", 0.0) or 0.0),
             status=row["status"],
             created_at=row["created_at"],
             revoked_at=row["revoked_at"],
@@ -441,6 +523,44 @@ class Store:
                     )
         return True
 
+    def update_key_status(self, key_id: str, status: str) -> bool:
+        """更新 Key 状态（active / disabled）；不存在返回 False。"""
+        with self._pool.connection() as conn:
+            cur = conn.execute(
+                "UPDATE api_keys SET status = %s WHERE id = %s", (status, key_id)
+            )
+            return cur.rowcount > 0
+
+    def update_key_limits(
+        self,
+        key_id: str,
+        *,
+        rpm_limit: int | None = None,
+        tpm_limit: int | None = None,
+        daily_token_quota: int | None = None,
+        daily_cost_budget_usd: float | None = None,
+    ) -> bool:
+        """更新 Key 的限流/配额参数（None 表示不变）；不存在返回 False。"""
+        sets: list[str] = []
+        params: list[Any] = []
+        for column, value in (
+            ("rpm_limit", rpm_limit),
+            ("tpm_limit", tpm_limit),
+            ("daily_token_quota", daily_token_quota),
+            ("daily_cost_budget_usd", daily_cost_budget_usd),
+        ):
+            if value is not None:
+                sets.append(f"{column} = %s")
+                params.append(value)
+        if not sets:
+            return self.get_key_by_id(key_id) is not None
+        params.append(key_id)
+        with self._pool.connection() as conn:
+            cur = conn.execute(
+                f"UPDATE api_keys SET {', '.join(sets)} WHERE id = %s", params
+            )
+            return cur.rowcount > 0
+
     # ------------------------------------------------------------------ usage
     def insert_usage(self, record: UsageRecord) -> int:
         """追加一条 usage 记录，返回自增 id。"""
@@ -475,7 +595,7 @@ class Store:
         return record.id
 
     def sum_tokens_since(self, key_id: str, since_iso: str) -> int:
-        """某 Key 自 since_iso 起的 prompt+completion token 总量（日配额用）。"""
+        """某 Key 自 since_iso 起的 prompt+completion token 总量（日配额/TPM 用）。"""
         with self._pool.connection() as conn:
             row = conn.execute(
                 """SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total
@@ -483,6 +603,16 @@ class Store:
                 (key_id, since_iso),
             ).fetchone()
         return int(row["total"])
+
+    def sum_cost_since(self, key_id: str, since_iso: str) -> float:
+        """某 Key 自 since_iso 起的累计成本（USD，日预算用）。"""
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                """SELECT COALESCE(SUM(cost_usd), 0.0) AS total
+                   FROM usage WHERE key_id = %s AND ts >= %s""",
+                (key_id, since_iso),
+            ).fetchone()
+        return float(row["total"])
 
     def _usage_where(
         self,

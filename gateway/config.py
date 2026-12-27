@@ -12,6 +12,22 @@ class ConfigError(ValueError):
     """配置缺失或非法时抛出。"""
 
 
+# 渠道协议类型：除 anthropic 外均为 OpenAI 兼容协议（含 Gemini 的 OpenAI 兼容入口）
+SUPPORTED_BACKEND_TYPES = (
+    "openai",
+    "openai_compat",
+    "anthropic",
+    "gemini",
+    "deepseek",
+    "l0",
+)
+
+
+def is_openai_compatible_type(backend_type: str) -> bool:
+    """该渠道类型是否走 OpenAI 兼容协议。"""
+    return backend_type != "anthropic"
+
+
 def _dotenv_values(path: Path | None = None) -> dict[str, str]:
     """读取层根目录 .env 作为本地兜底默认值（不覆盖已存在的进程环境变量）。"""
     env_file = path or (Path(__file__).resolve().parents[1] / ".env")
@@ -73,6 +89,7 @@ class BackendConfig:
     models: list[str] = field(default_factory=list)
     model_map: dict[str, str] = field(default_factory=dict)
     priority: int = 100
+    weight: int = 1
     timeout_s: float = 60.0
     price_input_per_1m_usd: float = 0.0
     price_output_per_1m_usd: float = 0.0
@@ -164,6 +181,7 @@ class GatewayConfig:
                     models=[str(m) for m in (item.get("models") or [])],
                     model_map={str(k): str(v) for k, v in (item.get("model_map") or {}).items()},
                     priority=int(item.get("priority", 100)),
+                    weight=int(item.get("weight", 1)),
                     timeout_s=float(item.get("timeout_s", 60.0)),
                     price_input_per_1m_usd=float(item.get("price_input_per_1m_usd", 0.0)),
                     price_output_per_1m_usd=float(item.get("price_output_per_1m_usd", 0.0)),
@@ -212,8 +230,10 @@ def validate_backend(backend: BackendConfig) -> None:
     """校验单个后端配置，非法抛 ConfigError。"""
     if not backend.name:
         raise ConfigError("后端缺少 name")
-    if backend.type != "openai":
-        raise ConfigError(f"后端 {backend.name}: 仅支持 type='openai'，收到 {backend.type!r}")
+    if backend.type not in SUPPORTED_BACKEND_TYPES:
+        raise ConfigError(
+            f"后端 {backend.name}: 不支持的 type={backend.type!r}，可选 {SUPPORTED_BACKEND_TYPES}"
+        )
     if not backend.base_url.startswith(("http://", "https://")):
         raise ConfigError(f"后端 {backend.name}: base_url 必须是 http(s) 地址")
     if not backend.models:
@@ -227,6 +247,8 @@ def validate_backend(backend: BackendConfig) -> None:
         raise ConfigError(f"后端 {backend.name}: timeout_s 必须 > 0")
     if backend.priority < 0:
         raise ConfigError(f"后端 {backend.name}: priority 不能为负")
+    if backend.weight < 1:
+        raise ConfigError(f"后端 {backend.name}: weight 必须 >= 1")
     if backend.price_input_per_1m_usd < 0 or backend.price_output_per_1m_usd < 0:
         raise ConfigError(f"后端 {backend.name}: 单价不能为负")
 

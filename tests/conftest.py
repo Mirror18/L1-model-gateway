@@ -12,20 +12,22 @@ TEST_DB_URL = os.environ.get(
 )
 TEST_SCHEMA = "l1_test"
 TEST_REDIS_URL = os.environ.get("AICODING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
-MIGRATION = Path(__file__).resolve().parents[1] / "migrations" / "V1__init_schema.sql"
+MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
 
 
 def ensure_test_schema() -> None:
     import psycopg
-    from psycopg.rows import dict_row
 
-    sql = MIGRATION.read_text(encoding="utf-8").replace("l1.", f"{TEST_SCHEMA}.")
     with psycopg.connect(TEST_DB_URL, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(f'CREATE SCHEMA IF NOT EXISTS "{TEST_SCHEMA}"')
-            cur.execute(f'DROP TABLE IF EXISTS "{TEST_SCHEMA}".usage, '
-                        f'"{TEST_SCHEMA}".api_keys, "{TEST_SCHEMA}".backends CASCADE')
-            cur.execute(sql)
+            cur.execute(
+                f'DROP TABLE IF EXISTS "{TEST_SCHEMA}".usage, '
+                f'"{TEST_SCHEMA}".api_keys, "{TEST_SCHEMA}".backends CASCADE'
+            )
+            for migration in sorted(MIGRATIONS_DIR.glob("V*__*.sql")):
+                sql = migration.read_text(encoding="utf-8").replace("l1.", f"{TEST_SCHEMA}.")
+                cur.execute(sql)
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -38,13 +38,14 @@
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | `name` | str | — | 必填、唯一 |
-| `type` | str | `"openai"` | 仅支持 `"openai"` |
+| `type` | str | `"openai"` | `openai` / `openai_compat` / `anthropic` / `gemini` / `deepseek` / `l0`；除 `anthropic` 外均走 OpenAI 兼容协议 |
 | `base_url` | str | `""` | 必须是 `http://` 或 `https://` |
 | `api_key` | str | `""` | 显式密钥（优先用 `api_key_env`） |
 | `api_key_env` | str | `""` | 环境变量名；解析优先级：环境变量 > `api_key` |
 | `models` | list[str] | `[]` | 非空、不可重复；支持 `"*"` 通配 |
 | `model_map` | dict[str,str] | `{}` | 对外名 → 上游名；键必须是 `models` 子集 |
 | `priority` | int | `100` | 升序优先（小值先试），不可为负 |
+| `weight` | int | `1` | 同优先级渠道的加权轮转权重，必须 >= 1 |
 | `timeout_s` | float | `60.0` | 必须 > 0 |
 | `price_input_per_1m_usd` | float | `0.0` | 输入单价（USD / 1M token），不可为负 |
 | `price_output_per_1m_usd` | float | `0.0` | 输出单价，不可为负 |
@@ -68,7 +69,7 @@
 
 ## 校验规则汇总
 
-`validate_config` / `validate_backend`：端口范围、限额正数、后端名唯一、type 仅 `openai`、
+`validate_config` / `validate_backend`：端口范围、限额正数、后端名唯一、type ∈ 支持集合、weight >= 1、
 `base_url` 协议、models 非空且无重复、`model_map` 键 ⊆ models、`timeout_s > 0`、`priority >= 0`、单价非负。
 非法抛 `ConfigError`；`PUT /admin/backends` 复用 `validate_backend` 并返回 400 `invalid_backend_config`。
 
@@ -76,6 +77,7 @@
 
 - `python -m gateway check`：`Store.verify_schema()` 校验 Flyway 已迁移；`seed_backends` 以 `ON CONFLICT (name) DO NOTHING` 仅插入 DB 中不存在的后端名，**同名保留 DB 值**。
 - seed 之后 DB 是运行态真相源；改后端用 `PUT /admin/backends`（原子替换）或 `python -m gateway backends set`。
-- 冷却状态在内存（重启清零）；RPM/配额计数在 Redis 共享；日配额与用量来自 PostgreSQL，重启保留。
+- 冷却状态在内存（重启清零）；RPM/配额预扣在 Redis 共享；TPM 与日成本预算按 PostgreSQL `usage` 表实时统计；
+- 动态渠道管理：`POST/PATCH/DELETE /admin/backends*` 写入 PG 后原子 `router.refresh()` 热重载；内置模板见 `gateway/presets.py`。
 
 表结构详见 [`database-schema.md`](database-schema.md)。

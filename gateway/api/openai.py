@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator
 
 from fastapi import APIRouter, Request, Response
@@ -28,6 +28,11 @@ def _ctx(request: Request) -> AppContext:
 
 def _utc_today() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _utc_seconds_ago_iso(seconds: int) -> str:
+    moment = datetime.now(timezone.utc) - timedelta(seconds=seconds)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _ms_since(start: float) -> float:
@@ -371,6 +376,47 @@ async def chat_completions(request: Request) -> Response:
                 headers=headers,
                 stream=stream,
             )
+
+        # TPM 滑动窗口（按 usage 表最近 60s 的 token 实际用量判定）
+        if key.tpm_limit > 0:
+            used_last_minute = ctx.store.sum_tokens_since(
+                key.id, _utc_seconds_ago_iso(60)
+            )
+            if used_last_minute >= key.tpm_limit:
+                return _reject(
+                    ctx,
+                    trace_id=trace_id,
+                    span_id=l1_span_id,
+                    parent_id=parent_id,
+                    key=key,
+                    requested_model=requested_model,
+                    status_code=429,
+                    message="rate limit exceeded: too many tokens per minute",
+                    error_type="rate_limit_error",
+                    code="tpm_limit_exceeded",
+                    latency_ms=_ms_since(start),
+                    headers={"Retry-After": "60"},
+                    stream=stream,
+                )
+
+        # 每日成本预算
+        if key.daily_cost_budget_usd > 0:
+            spent_today = ctx.store.sum_cost_since(key.id, utc_day_start_iso(today))
+            if spent_today >= key.daily_cost_budget_usd:
+                return _reject(
+                    ctx,
+                    trace_id=trace_id,
+                    span_id=l1_span_id,
+                    parent_id=parent_id,
+                    key=key,
+                    requested_model=requested_model,
+                    status_code=429,
+                    message="daily cost budget exceeded",
+                    error_type="rate_limit_error",
+                    code="budget_exceeded",
+                    latency_ms=_ms_since(start),
+                    stream=stream,
+                )
 
         # 每日 token 配额预扣
         used_today = ctx.store.sum_tokens_since(key.id, utc_day_start_iso(today))

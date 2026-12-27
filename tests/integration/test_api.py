@@ -520,3 +520,121 @@ def test_parent_span_header_is_linked_to_l1_and_backend(tmp_path):
     assert ev["span_id"] == l1_span
     assert ev["parent_id"] == "sp_caller"
     assert clients["l0"].parent_span_ids[-1] == l1_span
+
+
+# ---------------------------------------------------------------- 动态渠道管理 & Key 资产管理
+def test_admin_channels_crud_ping_and_presets(tmp_path):
+    existing = backend("l0", ["qwen3-0.6b"])
+    clients = {
+        "l0": FakeClient("l0", models=["qwen3-0.6b"]),
+        "relay": FakeClient("relay", models=["relay-model"]),
+    }
+    _, _, client, _ = make_env(tmp_path, [existing], clients=clients)
+
+    presets = client.get("/admin/backend-presets", headers=ADMIN).json()["presets"]
+    preset_ids = {p["preset_id"] for p in presets}
+    assert {"l0-local", "openai", "anthropic", "gemini", "deepseek", "openai-compat"} <= preset_ids
+    assert all("notes" in p and "base_url" in p for p in presets)
+    assert client.get("/admin/backend-presets").status_code == 401
+
+    payload = {
+        "name": "relay",
+        "type": "openai_compat",
+        "base_url": "https://relay.example.com/v1",
+        "api_key": "secret-123",
+        "models": ["relay-model"],
+        "model_map": {"relay-model": "upstream-model"},
+        "priority": 20,
+        "weight": 3,
+        "enabled": True,
+    }
+    created = client.post("/admin/backends", json=payload, headers=ADMIN)
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["name"] == "relay" and body["weight"] == 3
+    assert body["has_api_key"] is True and "api_key" not in body
+
+    dup = client.post("/admin/backends", json=payload, headers=ADMIN)
+    assert dup.status_code == 409 and dup.json()["error"]["code"] == "backend_exists"
+
+    names = [b["name"] for b in client.get("/admin/backends", headers=ADMIN).json()["backends"]]
+    assert names == ["l0", "relay"]
+
+    ping = client.post("/admin/backends/relay/test", headers=ADMIN)
+    assert ping.status_code == 200
+    ping_body = ping.json()
+    assert ping_body["ok"] is True and ping_body["models"] == ["relay-model"]
+    assert ping_body["latency_ms"] >= 0
+    assert client.post("/admin/backends/missing/test", headers=ADMIN).status_code == 404
+
+    # 部分更新：禁用后模型从 /v1/models 消失；api_key 未提供保持原值
+    patched = client.patch("/admin/backends/relay", json={"enabled": False}, headers=ADMIN)
+    assert patched.status_code == 200 and patched.json()["enabled"] is False
+    assert patched.json()["has_api_key"] is True
+    key = issue(client)["key"]
+    models = [m["id"] for m in client.get("/v1/models", headers=auth_headers(key)).json()["data"]]
+    assert "relay-model" not in models
+
+    enabled = client.patch(
+        "/admin/backends/relay", json={"enabled": True, "weight": 5}, headers=ADMIN
+    )
+    assert enabled.status_code == 200 and enabled.json()["weight"] == 5
+
+    bad = client.patch("/admin/backends/relay", json={"weight": 0}, headers=ADMIN)
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "invalid_backend_config"
+    assert client.patch("/admin/backends/nope", json={"enabled": False}, headers=ADMIN).status_code == 404
+
+    deleted = client.delete("/admin/backends/relay", headers=ADMIN)
+    assert deleted.status_code == 200 and deleted.json()["deleted"] is True
+    assert client.delete("/admin/backends/relay", headers=ADMIN).status_code == 404
+    names = [b["name"] for b in client.get("/admin/backends", headers=ADMIN).json()["backends"]]
+    assert names == ["l0"]
+
+
+def test_admin_key_disable_enable_and_limit_patch(tmp_path):
+    _, _, client, _ = make_env(tmp_path, [backend("l0", ["qwen3-0.6b"])])
+    created = issue(client, tenant="acme", tpm_limit=100, daily_cost_budget_usd=2.5)
+    assert created["tpm_limit"] == 100 and created["daily_cost_budget_usd"] == 2.5
+    key = created["key"]
+
+    disabled = client.patch(f"/admin/keys/{created['id']}", json={"status": "disabled"}, headers=ADMIN)
+    assert disabled.status_code == 200 and disabled.json()["status"] == "disabled"
+    assert client.get("/v1/models", headers=auth_headers(key)).status_code == 401
+
+    enabled = client.patch(f"/admin/keys/{created['id']}", json={"status": "active"}, headers=ADMIN)
+    assert enabled.status_code == 200 and enabled.json()["status"] == "active"
+    assert client.get("/v1/models", headers=auth_headers(key)).status_code == 200
+
+    patched = client.patch(
+        f"/admin/keys/{created['id']}",
+        json={"rpm_limit": 5, "tpm_limit": 50, "daily_token_quota": 900, "daily_cost_budget_usd": 1.25},
+        headers=ADMIN,
+    )
+    assert patched.status_code == 200
+    assert patched.json()["tpm_limit"] == 50 and patched.json()["daily_cost_budget_usd"] == 1.25
+
+    assert client.patch(f"/admin/keys/{created['id']}", json={"rpm_limit": -1}, headers=ADMIN).status_code == 400
+    assert client.patch("/admin/keys/key_missing", json={"status": "disabled"}, headers=ADMIN).status_code == 404
+
+    client.delete(f"/admin/keys/{created['id']}", headers=ADMIN)
+    revoked = client.patch(f"/admin/keys/{created['id']}", json={"status": "active"}, headers=ADMIN)
+    assert revoked.status_code == 409 and revoked.json()["error"]["code"] == "key_revoked"
+
+
+def test_key_tpm_and_daily_cost_budget_enforced(tmp_path):
+    b = backend("l0", ["qwen3-0.6b"], price_input=1000.0, price_output=1000.0)
+    _, _, client, _ = make_env(tmp_path, [b])
+
+    tpm_key = issue(client, tenant="tpm", tpm_limit=5)["key"]
+    first = client.post("/v1/chat/completions", json=CHAT_BODY, headers=auth_headers(tpm_key))
+    assert first.status_code == 200
+    second = client.post("/v1/chat/completions", json=CHAT_BODY, headers=auth_headers(tpm_key))
+    assert second.status_code == 429
+    assert second.json()["error"]["code"] == "tpm_limit_exceeded"
+
+    budget_key = issue(client, tenant="budget", daily_cost_budget_usd=0.000001)["key"]
+    ok = client.post("/v1/chat/completions", json=CHAT_BODY, headers=auth_headers(budget_key))
+    assert ok.status_code == 200
+    blocked = client.post("/v1/chat/completions", json=CHAT_BODY, headers=auth_headers(budget_key))
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "budget_exceeded"

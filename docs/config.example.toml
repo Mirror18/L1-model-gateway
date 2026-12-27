@@ -1,6 +1,8 @@
-# L1 模型网关配置示例
+# L1 模型网关配置示例（自包含渠道预设 + 动态热重载）
 # 使用：复制为 gateway.toml（gitignored）或通过 AICODING_GATEWAY_CONFIG 指定路径。
-# 字段语义见 ARCHITECTURE.md §3.7 / docs/design.md。
+# 字段语义见 ARCHITECTURE.md §3.7 / docs/reference/config.md。
+# 说明：TOML 仅在启动时 seed 后端（同名保留 DB 值）；运行态可通过
+#       /admin/backends CRUD API 与 /admin/backend-presets 内置模板动态管理。
 
 [server]
 host = "127.0.0.1"
@@ -30,43 +32,85 @@ cooldown_s = 60
 # 最多尝试几个候选后端：2 = 1 级回退
 max_attempts = 2
 
+# ---- 本地自研 L0 推理引擎（出厂默认启用，无外部进程耦合）----
 [[backends]]
 name = "l0-local"
-type = "openai"
+type = "l0"
 base_url = "http://127.0.0.1:8000/v1"
-# 本地后端无需鉴权，留空
 api_key_env = ""
 models = ["qwen3-0.6b"]
-# 可选：对外模型名 -> 上游模型名映射（键必须是 models 子集）
-# model_map = { "qwen3-0.6b" = "qwen3-0.6b" }
 priority = 10
+weight = 1
 timeout_s = 120.0
 price_input_per_1m_usd = 0.0
 price_output_per_1m_usd = 0.0
 enabled = true
 
+# ---- 主流商业模型预设（无 API Key 时保持关闭，配置对应环境变量即可启用）----
 [[backends]]
-name = "ollama-local"
-type = "openai"
-base_url = "http://127.0.0.1:11434/v1"
-api_key_env = ""
-models = ["qwen2.5:7b", "llama3.2:3b"]
+name = "deepseek"
+type = "deepseek"
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+models = ["deepseek-chat", "deepseek-reasoner", "deepseek-v3"]
+# 模型重写示例：对外 deepseek-v3 -> 上游 deepseek-chat
+model_map = { "deepseek-v3" = "deepseek-chat" }
 priority = 20
-timeout_s = 120.0
-price_input_per_1m_usd = 0.0
-price_output_per_1m_usd = 0.0
-enabled = false   # 本机未安装 Ollama 时保持关闭
+weight = 1
+timeout_s = 60.0
+price_input_per_1m_usd = 0.27
+price_output_per_1m_usd = 1.10
+enabled = false
 
 [[backends]]
-name = "cloud-openai"
+name = "openai"
 type = "openai"
 base_url = "https://api.openai.com/v1"
-# 引用的环境变量名，密钥本身不进配置文件/仓库
 api_key_env = "OPENAI_API_KEY"
 models = ["gpt-4o-mini", "gpt-4o"]
 priority = 30
+weight = 1
 timeout_s = 60.0
-# 单价：USD / 1M token（示例值，按实际报价填写）
 price_input_per_1m_usd = 0.15
 price_output_per_1m_usd = 0.60
-enabled = false   # 无 API Key 时保持关闭
+enabled = false
+
+[[backends]]
+name = "anthropic"
+type = "anthropic"
+base_url = "https://api.anthropic.com"
+api_key_env = "ANTHROPIC_API_KEY"
+models = ["claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"]
+priority = 30
+weight = 1
+timeout_s = 60.0
+price_input_per_1m_usd = 3.0
+price_output_per_1m_usd = 15.0
+enabled = false
+
+[[backends]]
+name = "gemini"
+type = "gemini"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+api_key_env = "GEMINI_API_KEY"
+models = ["gemini-1.5-flash", "gemini-1.5-pro"]
+priority = 30
+weight = 1
+timeout_s = 60.0
+price_input_per_1m_usd = 0.075
+price_output_per_1m_usd = 0.30
+enabled = false
+
+# ---- 通用 OpenAI 兼容中转模板（按需修改 base_url / 模型）----
+[[backends]]
+name = "openai-compat"
+type = "openai_compat"
+base_url = "https://your-relay.example.com/v1"
+api_key_env = "OPENAI_COMPAT_API_KEY"
+models = ["*"]
+priority = 40
+weight = 1
+timeout_s = 60.0
+price_input_per_1m_usd = 0.0
+price_output_per_1m_usd = 0.0
+enabled = false

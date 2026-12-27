@@ -164,6 +164,7 @@ def backend(
     price_input: float = 0.0,
     price_output: float = 0.0,
     base_url: str | None = None,
+    weight: int = 1,
 ) -> BackendConfig:
     """构造测试用 BackendConfig。"""
     return BackendConfig(
@@ -172,6 +173,7 @@ def backend(
         models=models,
         model_map=model_map or {},
         priority=priority,
+        weight=weight,
         enabled=enabled,
         price_input_per_1m_usd=price_input,
         price_output_per_1m_usd=price_output,

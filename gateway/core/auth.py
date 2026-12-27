@@ -25,7 +25,9 @@ def issue_key(
     tenant: str,
     name: str = "",
     rpm_limit: int = 60,
+    tpm_limit: int = 0,
     daily_token_quota: int = 1_000_000,
+    daily_cost_budget_usd: float = 0.0,
 ) -> tuple[ApiKeyRecord, str]:
     """签发新 Key，返回 (记录, 明文)；明文只在此处出现一次。"""
     if not tenant:
@@ -38,7 +40,9 @@ def issue_key(
         tenant=tenant,
         name=name,
         rpm_limit=rpm_limit,
+        tpm_limit=tpm_limit,
         daily_token_quota=daily_token_quota,
+        daily_cost_budget_usd=daily_cost_budget_usd,
         status="active",
         created_at=utc_now_iso(),
     )

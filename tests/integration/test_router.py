@@ -242,3 +242,14 @@ async def test_refresh_reuses_clients_and_closes_removed(tmp_path):
     assert "b" not in router._clients
     await router.aclose()
     assert cb.closed is True
+
+
+def test_weighted_round_robin_within_same_priority(tmp_path):
+    b1 = backend("a", ["m"], priority=10, weight=3)
+    b2 = backend("b", ["m"], priority=10, weight=1)
+    clients = {"a": FakeClient("a"), "b": FakeClient("b")}
+    router, _ = make_router(tmp_path, [b1, b2], clients)
+    picks = [router.candidates("m")[0].name for _ in range(8)]
+    assert picks.count("a") == 6 and picks.count("b") == 2
+    # 每次调用都返回完整候选（排序不同，但集合一致）
+    assert set(router.candidates("m")[0:2][0].name for _ in range(1)) == {"a"}

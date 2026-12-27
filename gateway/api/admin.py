@@ -1,4 +1,4 @@
-"""管理 API：/admin/keys、/admin/usage、/admin/costs、/admin/backends。"""
+"""管理 API：/admin/keys、/admin/usage、/admin/costs、/admin/backends（CRUD + 探活）、/admin/backend-presets、/admin/traces。"""
 from __future__ import annotations
 
 import secrets
@@ -12,6 +12,7 @@ from gateway.api.context import AppContext
 from gateway.config import ConfigError, validate_backend
 from gateway.core import auth
 from gateway.core.router import GatewayError
+from gateway.presets import BACKEND_PRESETS
 from gateway.store.postgres import BackendRecord
 
 router = APIRouter(prefix="/admin")
@@ -25,11 +26,23 @@ class KeyCreateRequest(BaseModel):
     tenant: str = Field(min_length=1)
     name: str = ""
     rpm_limit: int = 60
+    tpm_limit: int = 0
     daily_token_quota: int = 1_000_000
+    daily_cost_budget_usd: float = 0.0
+
+
+class KeyPatch(BaseModel):
+    """PATCH /admin/keys/{id}：启停与限额调整（仅提供需要修改的字段）。"""
+
+    status: Literal["active", "disabled"] | None = None
+    rpm_limit: int | None = None
+    tpm_limit: int | None = None
+    daily_token_quota: int | None = None
+    daily_cost_budget_usd: float | None = None
 
 
 class BackendUpsert(BaseModel):
-    """PUT /admin/backends 的单个后端条目。"""
+    """POST /admin/backends 与 PUT /admin/backends(集合) 的后端条目。"""
 
     name: str
     type: str = "openai"
@@ -39,10 +52,71 @@ class BackendUpsert(BaseModel):
     models: list[str]
     model_map: dict[str, str] = Field(default_factory=dict)
     priority: int = 100
+    weight: int = 1
     timeout_s: float = 60.0
     price_input_per_1m_usd: float = 0.0
     price_output_per_1m_usd: float = 0.0
     enabled: bool = True
+
+
+class BackendPatch(BaseModel):
+    """PATCH /admin/backends/{name}：部分更新（api_key 未提供则保留原值）。"""
+
+    type: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+    api_key_env: str | None = None
+    models: list[str] | None = None
+    model_map: dict[str, str] | None = None
+    priority: int | None = None
+    weight: int | None = None
+    timeout_s: float | None = None
+    price_input_per_1m_usd: float | None = None
+    price_output_per_1m_usd: float | None = None
+    enabled: bool | None = None
+
+
+def _record_from_upsert(item: BackendUpsert) -> BackendRecord:
+    return BackendRecord(
+        name=item.name,
+        type=item.type,
+        base_url=item.base_url,
+        api_key=item.api_key,
+        api_key_env=item.api_key_env,
+        models=list(item.models),
+        model_map=dict(item.model_map),
+        priority=item.priority,
+        weight=item.weight,
+        timeout_s=item.timeout_s,
+        price_input_per_1m_usd=item.price_input_per_1m_usd,
+        price_output_per_1m_usd=item.price_output_per_1m_usd,
+        enabled=item.enabled,
+    )
+
+
+def _validate_record(record: BackendRecord) -> None:
+    try:
+        validate_backend(record.to_config())
+    except ConfigError as exc:
+        raise GatewayError(
+            400,
+            str(exc),
+            error_type="invalid_request_error",
+            code="invalid_backend_config",
+        ) from exc
+
+
+def _backend_item(ctx: AppContext, record: BackendRecord) -> dict[str, Any]:
+    health = ctx.router.health_snapshot()
+    item = record.public_dict()
+    state = health.get(record.name, {"cooldown_remaining_s": 0.0, "failing_count": 0})
+    item.update(
+        {
+            "cooldown_remaining_s": state["cooldown_remaining_s"],
+            "failing_count": state["failing_count"],
+        }
+    )
+    return item
 
 
 def _ctx(request: Request) -> AppContext:
@@ -99,7 +173,9 @@ async def create_key(request: Request, body: KeyCreateRequest) -> Response:
         tenant=body.tenant,
         name=body.name,
         rpm_limit=body.rpm_limit,
+        tpm_limit=body.tpm_limit,
         daily_token_quota=body.daily_token_quota,
+        daily_cost_budget_usd=body.daily_cost_budget_usd,
     )
     payload = record.public_dict()
     payload["key"] = plaintext
@@ -128,6 +204,55 @@ async def revoke_key(request: Request, key_id: str) -> Response:
             code="key_not_found",
         )
     return JSONResponse(content={"id": key_id, "status": "revoked"})
+
+
+@router.patch("/keys/{key_id}")
+async def patch_key(request: Request, key_id: str, body: KeyPatch) -> Response:
+    """启用/禁用 Key 或调整限流、配额与预算。"""
+    ctx = _ctx(request)
+    require_admin(request)
+    record = ctx.store.get_key_by_id(key_id)
+    if record is None:
+        raise GatewayError(
+            404,
+            f"key not found: {key_id}",
+            error_type="invalid_request_error",
+            code="key_not_found",
+        )
+    if record.status == "revoked":
+        raise GatewayError(
+            409,
+            "revoked key cannot be re-enabled",
+            error_type="invalid_request_error",
+            code="key_revoked",
+        )
+    for value in (body.rpm_limit, body.tpm_limit, body.daily_token_quota):
+        if value is not None and value < 0:
+            raise GatewayError(
+                400,
+                "limits must be >= 0",
+                error_type="invalid_request_error",
+                code="invalid_key_limits",
+            )
+    if body.daily_cost_budget_usd is not None and body.daily_cost_budget_usd < 0:
+        raise GatewayError(
+            400,
+            "daily_cost_budget_usd must be >= 0",
+            error_type="invalid_request_error",
+            code="invalid_key_limits",
+        )
+    if body.status is not None:
+        ctx.store.update_key_status(key_id, body.status)
+    if body.rpm_limit is not None or body.tpm_limit is not None or body.daily_token_quota is not None or body.daily_cost_budget_usd is not None:
+        ctx.store.update_key_limits(
+            key_id,
+            rpm_limit=body.rpm_limit,
+            tpm_limit=body.tpm_limit,
+            daily_token_quota=body.daily_token_quota,
+            daily_cost_budget_usd=body.daily_cost_budget_usd,
+        )
+    updated = ctx.store.get_key_by_id(key_id)
+    return JSONResponse(content=updated.public_dict() if updated else {})
 
 
 def _usage_filters(
@@ -220,30 +345,9 @@ async def put_backends(request: Request, body: list[BackendUpsert]) -> Response:
     records: list[BackendRecord] = []
     names: list[str] = []
     for item in body:
-        rec = BackendRecord(
-            name=item.name,
-            type=item.type,
-            base_url=item.base_url,
-            api_key=item.api_key,
-            api_key_env=item.api_key_env,
-            models=list(item.models),
-            model_map=dict(item.model_map),
-            priority=item.priority,
-            timeout_s=item.timeout_s,
-            price_input_per_1m_usd=item.price_input_per_1m_usd,
-            price_output_per_1m_usd=item.price_output_per_1m_usd,
-            enabled=item.enabled,
-        )
+        rec = _record_from_upsert(item)
         names.append(rec.name)
-        try:
-            validate_backend(rec.to_config())
-        except ConfigError as exc:
-            raise GatewayError(
-                400,
-                str(exc),
-                error_type="invalid_request_error",
-                code="invalid_backend_config",
-            ) from exc
+        _validate_record(rec)
         records.append(rec)
     if len(set(names)) != len(names):
         raise GatewayError(
@@ -255,3 +359,108 @@ async def put_backends(request: Request, body: list[BackendUpsert]) -> Response:
     ctx.store.replace_backends(records)
     ctx.router.refresh()
     return JSONResponse(content=_backends_payload(ctx))
+
+
+@router.get("/backend-presets")
+async def get_backend_presets(request: Request) -> Response:
+    """内置渠道模板（OpenAI / Anthropic / Gemini / DeepSeek / 中转 / 本地 L0）。"""
+    require_admin(request)
+    return JSONResponse(content={"presets": BACKEND_PRESETS})
+
+
+@router.post("/backends", status_code=201)
+async def create_backend(request: Request, body: BackendUpsert) -> Response:
+    """动态新增上游渠道，并热重载路由池。"""
+    ctx = _ctx(request)
+    require_admin(request)
+    record = _record_from_upsert(body)
+    _validate_record(record)
+    if not ctx.store.create_backend(record):
+        raise GatewayError(
+            409,
+            f"backend already exists: {record.name}",
+            error_type="invalid_request_error",
+            code="backend_exists",
+        )
+    ctx.router.refresh()
+    return JSONResponse(status_code=201, content=_backend_item(ctx, record))
+
+
+@router.patch("/backends/{name}")
+async def patch_backend(request: Request, name: str, body: BackendPatch) -> Response:
+    """部分更新渠道参数或启用/禁用；写入 DB 后原子热重载路由池。"""
+    ctx = _ctx(request)
+    require_admin(request)
+    existing = ctx.store.get_backend(name)
+    if existing is None:
+        raise GatewayError(
+            404,
+            f"backend not found: {name}",
+            error_type="invalid_request_error",
+            code="backend_not_found",
+        )
+    data = existing.__dict__.copy()
+    for field_name in (
+        "type",
+        "base_url",
+        "api_key",
+        "api_key_env",
+        "models",
+        "model_map",
+        "priority",
+        "weight",
+        "timeout_s",
+        "price_input_per_1m_usd",
+        "price_output_per_1m_usd",
+        "enabled",
+    ):
+        value = getattr(body, field_name)
+        if value is not None:
+            data[field_name] = list(value) if isinstance(value, list) else (
+                dict(value) if isinstance(value, dict) else value
+            )
+    record = BackendRecord(**data)
+    _validate_record(record)
+    if not ctx.store.update_backend(record):
+        raise GatewayError(
+            404,
+            f"backend not found: {name}",
+            error_type="invalid_request_error",
+            code="backend_not_found",
+        )
+    ctx.router.refresh()
+    updated = ctx.store.get_backend(name) or record
+    return JSONResponse(content=_backend_item(ctx, updated))
+
+
+@router.delete("/backends/{name}")
+async def delete_backend(request: Request, name: str) -> Response:
+    """移除上游渠道并热重载路由池。"""
+    ctx = _ctx(request)
+    require_admin(request)
+    if not ctx.store.delete_backend(name):
+        raise GatewayError(
+            404,
+            f"backend not found: {name}",
+            error_type="invalid_request_error",
+            code="backend_not_found",
+        )
+    ctx.router.refresh()
+    return JSONResponse(content={"name": name, "deleted": True})
+
+
+@router.post("/backends/{name}/test")
+async def test_backend(request: Request, name: str) -> Response:
+    """连通性即时探测：向上游发起轻量请求，返回延迟毫秒数与可用模型。"""
+    ctx = _ctx(request)
+    require_admin(request)
+    record = ctx.store.get_backend(name)
+    if record is None:
+        raise GatewayError(
+            404,
+            f"backend not found: {name}",
+            error_type="invalid_request_error",
+            code="backend_not_found",
+        )
+    result = await ctx.router.probe_backend(record)
+    return JSONResponse(content={"name": name, **result})

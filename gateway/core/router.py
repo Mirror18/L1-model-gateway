@@ -6,6 +6,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable
 
+from gateway.backends.anthropic import AnthropicClient
 from gateway.backends.base import BackendClient, BackendError
 from gateway.backends.openai_compat import OpenAICompatClient
 from gateway.config import RoutingConfig
@@ -120,10 +121,18 @@ class Router:
         self._retired: list[BackendClient] = []
         self._health: dict[str, BackendHealth] = {}
         self._backends: list[BackendRecord] = []
+        self._rr_counters: dict[tuple[str, int], int] = {}
         self.refresh()
 
     @staticmethod
     def _default_client(record: BackendRecord) -> BackendClient:
+        if record.type == "anthropic":
+            return AnthropicClient(
+                name=record.name,
+                base_url=record.base_url,
+                api_key=record.resolved_api_key(),
+                timeout_s=record.timeout_s,
+            )
         return OpenAICompatClient(
             name=record.name,
             base_url=record.base_url,
@@ -133,7 +142,12 @@ class Router:
 
     @staticmethod
     def _client_key(record: BackendRecord) -> tuple[Any, ...]:
-        return (record.base_url, record.resolved_api_key(), record.timeout_s)
+        return (
+            record.type,
+            record.base_url,
+            record.resolved_api_key(),
+            record.timeout_s,
+        )
 
     def refresh(self) -> None:
         """从 DB 重新加载后端；连接参数未变的后端复用已有客户端，保留冷却状态。"""
@@ -191,18 +205,101 @@ class Router:
             self._health[name] = h
         return h
 
+    def _weighted_group_order(
+        self, requested_model: str, priority: int, group: list[BackendRecord]
+    ) -> list[BackendRecord]:
+        """同优先级内按 weight 做确定性加权轮转（smooth 槽位轮转）。"""
+        ordered = sorted(group, key=lambda b: b.name)
+        if len(ordered) == 1:
+            return ordered
+        slots: list[BackendRecord] = []
+        max_weight = max(max(1, b.weight) for b in ordered)
+        for idx in range(max_weight):
+            for b in ordered:
+                if max(1, b.weight) > idx:
+                    slots.append(b)
+        key = (requested_model, priority)
+        tick = self._rr_counters.get(key, 0)
+        self._rr_counters[key] = tick + 1
+        start = tick % len(slots)
+        rotated = slots[start:] + slots[:start]
+        seen: set[str] = set()
+        result: list[BackendRecord] = []
+        for b in rotated:
+            if b.name not in seen:
+                seen.add(b.name)
+                result.append(b)
+        return result
+
     def candidates(self, requested_model: str) -> list[BackendRecord]:
-        """返回命中该模型的 enabled 后端：未冷却在前、冷却中在后，各自按 (priority, name) 排序。"""
+        """返回命中该模型的 enabled 后端：未冷却在前、冷却中在后；组内按 priority + 加权轮转排序。"""
         now = self._clock()
         matched = [
             b
             for b in self._backends
             if b.enabled and (requested_model in b.models or "*" in b.models)
         ]
-        matched.sort(key=lambda b: (b.priority, b.name))
-        fresh = [b for b in matched if self._health_for(b.name).cooldown_remaining(now) <= 0]
-        cooling = [b for b in matched if self._health_for(b.name).cooldown_remaining(now) > 0]
+        by_priority: dict[int, list[BackendRecord]] = {}
+        for b in matched:
+            by_priority.setdefault(b.priority, []).append(b)
+        ordered: list[BackendRecord] = []
+        for priority in sorted(by_priority):
+            ordered.extend(
+                self._weighted_group_order(requested_model, priority, by_priority[priority])
+            )
+        fresh = [b for b in ordered if self._health_for(b.name).cooldown_remaining(now) <= 0]
+        cooling = [b for b in ordered if self._health_for(b.name).cooldown_remaining(now) > 0]
         return fresh + cooling
+
+    async def probe_backend(self, record: BackendRecord) -> dict[str, Any]:
+        """连通性探活：新建临时客户端调用 list_models，返回耗时与模型列表。"""
+        client = self._client_factory(record)
+        started = time.perf_counter()
+        try:
+            try:
+                models = await client.list_models()
+            except BackendError as exc:
+                # Anthropic 等无 /models 端点时用一次极小请求确认连通
+                if record.type == "anthropic" and exc.status_code == 404:
+                    await client.chat_completion(
+                        {
+                            "model": record.models[0] if record.models else "",
+                            "messages": [{"role": "user", "content": "ping"}],
+                            "max_tokens": 1,
+                        }
+                    )
+                    models = list(record.models)
+                else:
+                    raise
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            return {
+                "ok": True,
+                "latency_ms": round(latency_ms, 2),
+                "models": list(models) if models else list(record.models),
+                "error": None,
+            }
+        except BackendError as exc:
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            return {
+                "ok": False,
+                "latency_ms": round(latency_ms, 2),
+                "models": [],
+                "error": exc.message[:300],
+                "status_code": exc.status_code,
+            }
+        except Exception as exc:  # noqa: BLE001 - 探活失败不抛给管理面
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            return {
+                "ok": False,
+                "latency_ms": round(latency_ms, 2),
+                "models": [],
+                "error": f"{type(exc).__name__}: {exc}"[:300],
+            }
+        finally:
+            try:
+                await client.aclose()
+            except Exception:  # noqa: BLE001
+                pass
 
     @staticmethod
     def upstream_model(backend: BackendRecord, requested_model: str) -> str:

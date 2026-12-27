@@ -18,18 +18,24 @@
 | `GET` | `/healthz` | `200 {"status":"ok"}` |
 | `GET` | `/v1/models` | 聚合所有 enabled 后端的对外模型名（去重排序） |
 | `POST` | `/v1/chat/completions` | OpenAI 兼容对话补全（非流式 + SSE 逐块透传，支持 `tools`/`tool_calls` 透传） |
-| `POST` | `/admin/keys` | 签发 Key（201，明文只返回一次） |
+| `POST` | `/admin/keys` | 签发 Key（201，明文只返回一次；支持 rpm/tpm/日 token 配额/日成本预算） |
 | `GET` | `/admin/keys` | 列出 Key（`?tenant=`，不含明文与哈希） |
-| `DELETE` | `/admin/keys/{key_id}` | 吊销 Key（立即生效） |
+| `PATCH` | `/admin/keys/{key_id}` | 启用/禁用 Key 或调整限流/配额/预算（status=active/disabled） |
+| `DELETE` | `/admin/keys/{key_id}` | 吊销 Key（立即生效且不可恢复） |
 | `GET` | `/admin/usage` | 用量明细或按 `group_by` 聚合 |
 | `GET` | `/admin/costs` | 成本聚合（默认 `group_by=day`） |
 | `GET` | `/admin/backends` | 后端列表（含内存冷却状态，不含明文密钥） |
+| `POST` | `/admin/backends` | 动态新增上游渠道（201；写入 PG 并原子热重载路由池） |
+| `PATCH` | `/admin/backends/{name}` | 部分更新渠道（含启用/禁用、权重、模型映射）；热重载 |
+| `DELETE` | `/admin/backends/{name}` | 移除渠道并热重载 |
+| `POST` | `/admin/backends/{name}/test` | 连通性即时探测，返回 `ok / latency_ms / models / error` |
+| `GET` | `/admin/backend-presets` | 内置渠道模板（OpenAI / Anthropic / Gemini / DeepSeek / 中转 / 本地 L0） |
 | `PUT` | `/admin/backends` | 以数组原子替换全部后端配置并刷新路由客户端 |
 
 ## `POST /v1/chat/completions` 处理顺序
 
 ```
-Bearer 鉴权 401 → RPM/日配额检查与预扣 429 → 路由选后端（跳过冷却中的）
+Bearer 鉴权 401 → RPM/TPM/日成本预算/日配额检查与预扣 429 → 路由选后端（跳过冷却中的；同优先级按 weight 轮转）
   → 调后端（可用性失败回退 1 级，最多 2 次尝试）
   → 结算：释放预扣 + 记录 usage/cost → 写 Trace → 返回（流式逐块透传）
 ```
@@ -42,8 +48,16 @@ Bearer 鉴权 401 → RPM/日配额检查与预扣 429 → 路由选后端（跳
 
 ## 管理端点参数
 
-- `/admin/keys` 创建请求体：`tenant`(必填)、`name`、`rpm_limit`(默认 60)、`daily_token_quota`(默认 1000000)；
-  响应含 `key` 明文、`id`、`prefix`、`tenant`、`rpm_limit`、`daily_token_quota`、`status`、`created_at`。
+- `/admin/keys` 创建请求体：`tenant`(必填)、`name`、`rpm_limit`(默认 60)、`tpm_limit`(默认 0=不限)、
+  `daily_token_quota`(默认 1000000)、`daily_cost_budget_usd`(默认 0=不限)；
+  响应含 `key` 明文、`id`、`prefix`、`tenant`、`rpm_limit`、`tpm_limit`、`daily_token_quota`、
+  `daily_cost_budget_usd`、`status`、`created_at`。
+- `PATCH /admin/keys/{id}` 可改 `status`（`active` / `disabled`）与 `rpm_limit` / `tpm_limit` /
+  `daily_token_quota` / `daily_cost_budget_usd`；已吊销 Key 返回 409 `key_revoked`。
+- 渠道字段：`name`、`type`（`openai | openai_compat | anthropic | gemini | deepseek | l0`）、
+  `base_url`、`api_key`、`api_key_env`、`models`、`model_map`、`priority`（小值优先）、`weight`（同优先级加权轮转权重）、
+  `timeout_s`、`price_input_per_1m_usd`、`price_output_per_1m_usd`、`enabled`。管理面响应不返回明文 `api_key`。
+- `POST /admin/backends/{name}/test` 返回 `{name, ok, latency_ms, models, error?, status_code?}`（200）。
 - `/admin/usage`、`/admin/costs` 过滤参数：`key_id`、`tenant`、`model`、`backend`、`since`、`until`；
   `group_by` ∈ `key | tenant | model | backend | day`；`/admin/usage` 另支持 `limit`(1–1000，默认 100)、`offset`(默认 0)。
   响应含 `summary`（token 数、成本、请求数等），明细响应含 `items`，聚合响应含 `rows`。
@@ -60,16 +74,21 @@ Bearer 鉴权 401 → RPM/日配额检查与预扣 429 → 路由选后端（跳
 
 | HTTP | `code` | 场景 |
 |---:|---|---|
-| 401 | `invalid_api_key` | 缺/错/已吊销客户端 Key |
+| 401 | `invalid_api_key` | 缺/错/已吊销/已禁用客户端 Key |
 | 401 | `admin_unauthorized` | 管理面主令牌缺失或不匹配 |
 | 403 | `admin_token_required` | 未配 `admin_token` 且非 loopback 访问 `/admin/*` |
 | 400 | `invalid_request` | 客户端请求参数错误 |
-| 400 | `invalid_backend_config` | `PUT /admin/backends` 配置非法或重名 |
-| 404 | `key_not_found` | `DELETE /admin/keys/{key_id}` 找不到 Key |
+| 400 | `invalid_backend_config` | 后端配置校验失败（type/weight/models/model_map 等） |
+| 409 | `backend_exists` | `POST /admin/backends` 名称已存在 |
+| 404 | `backend_not_found` | `PATCH/DELETE/test /admin/backends/{name}` 渠道不存在 |
+| 404 | `key_not_found` | `DELETE/PATCH /admin/keys/{key_id}` 找不到 Key |
+| 409 | `key_revoked` | 已吊销 Key 不可重新启用 |
 | 404 | `model_not_found` | 无任何 enabled 候选后端命中请求模型 |
 | 408 | `upstream_client_error` | 上游 408（可回退失败分类之一） |
 | 429 | `rate_limit_exceeded` | 每 Key 滑动窗口 RPM 超限（带 `Retry-After`） |
 | 429 | `quota_exceeded` | 当日 token 配额（含预扣）超限 |
+| 429 | `tpm_limit_exceeded` | 最近 60 秒 usage token 用量达到 `tpm_limit` |
+| 429 | `budget_exceeded` | 当日累计成本达到 `daily_cost_budget_usd` |
 | 429 | `upstream_rate_limited` | 最后一次上游尝试为 429 |
 | 400/404/422 | 上游原始错误体 | 上游客户端错误，不回退、原样透传 |
 | 502 | `backend_auth_error` | 上游 401/403（后端凭据问题，回退后仍全失败） |
