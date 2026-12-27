@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import os
 from typing import Any
 
 
@@ -48,18 +49,20 @@ def _preset(
 
 
 # 顺序即展示顺序：本地 L0 置顶，其次主流商业模型与通用中转模板
+# 注意：所有预设默认 enabled=False，L1 可脱离 L0 独立启动；
+# 仅当部署侧显式配置（如 scripts/up.sh 启用 l0-local 渠道）时才连接本地推理引擎。
 BACKEND_PRESETS: list[dict[str, Any]] = [
     _preset(
         preset_id="l0-local",
         label="本地自研 L0 推理引擎",
         provider="L0",
         type="l0",
-        base_url="http://127.0.0.1:8000/v1",
+        base_url=os.environ.get("AICODING_L0_URL", "http://127.0.0.1:8000/v1"),
         models=["qwen3-0.6b"],
         priority=10,
-        enabled=True,
+        enabled=False,
         timeout_s=120.0,
-        notes="出厂默认启用的本地 Qwen3-0.6B 推理引擎，无需 API Key。",
+        notes="本地 Qwen3-0.6B 推理引擎（默认关闭，设置 AICODING_L0_URL 或启用渠道后生效）。",
     ),
     _preset(
         preset_id="deepseek",

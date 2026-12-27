@@ -31,7 +31,8 @@ def test_load_example_toml():
         "l0-local", "deepseek", "openai", "anthropic", "gemini", "openai-compat",
     ]
     l0 = cfg.backends[0]
-    assert l0.enabled and l0.models == ["qwen3-0.6b"]
+    # L1 出厂不启用任何渠道，保证可脱离 L0 独立启动
+    assert not l0.enabled and l0.models == ["qwen3-0.6b"]
     assert l0.base_url == "http://127.0.0.1:8000/v1" and l0.type == "l0"
     deepseek = cfg.backends[1]
     assert deepseek.model_map == {"deepseek-v3": "deepseek-chat"}

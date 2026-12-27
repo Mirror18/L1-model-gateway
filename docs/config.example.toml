@@ -32,7 +32,7 @@ cooldown_s = 60
 # 最多尝试几个候选后端：2 = 1 级回退
 max_attempts = 2
 
-# ---- 本地自研 L0 推理引擎（出厂默认启用，无外部进程耦合）----
+# ---- 本地自研 L0 推理引擎（默认关闭；由 scripts/up.sh 或管理 API 按需启用）----
 [[backends]]
 name = "l0-local"
 type = "l0"
@@ -44,7 +44,7 @@ weight = 1
 timeout_s = 120.0
 price_input_per_1m_usd = 0.0
 price_output_per_1m_usd = 0.0
-enabled = true
+enabled = false
 
 # ---- 主流商业模型预设（无 API Key 时保持关闭，配置对应环境变量即可启用）----
 [[backends]]
