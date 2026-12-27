@@ -58,10 +58,31 @@ class OpenAICompatClient:
                 out.append(str(item["id"]))
         return out
 
-    async def chat_completion(self, payload: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _trace_headers(
+        trace_id: str | None, parent_span_id: str | None = None
+    ) -> dict[str, str] | None:
+        """将网关的 trace_id 与父 span 透传到后端（层间契约）。"""
+        headers: dict[str, str] = {}
+        if trace_id:
+            headers["X-Trace-Id"] = trace_id
+        if parent_span_id:
+            headers["X-Parent-Span-Id"] = parent_span_id
+        return headers or None
+
+    async def chat_completion(
+        self,
+        payload: dict[str, Any],
+        *,
+        trace_id: str | None = None,
+        parent_span_id: str | None = None,
+    ) -> dict[str, Any]:
         """POST /chat/completions（非流式），原样返回上游 JSON。"""
         try:
-            resp = await self._client.post("/chat/completions", json=payload)
+            resp = await self._client.post(
+                "/chat/completions", json=payload,
+                headers=self._trace_headers(trace_id, parent_span_id),
+            )
         except httpx.TimeoutException as exc:
             raise BackendError(f"timeout: {exc}", kind="timeout") from exc
         except httpx.HTTPError as exc:
@@ -74,13 +95,22 @@ class OpenAICompatClient:
             raise BackendError("invalid completion response", kind="protocol", retryable=False, body=data)
         return data
 
-    async def chat_completion_stream(self, payload: dict[str, Any]) -> AsyncIterator[str]:
+    async def chat_completion_stream(
+        self,
+        payload: dict[str, Any],
+        *,
+        trace_id: str | None = None,
+        parent_span_id: str | None = None,
+    ) -> AsyncIterator[str]:
         """POST /chat/completions（stream=true），按 SSE 事件切分逐事件产出。
 
         在产出第一个事件之前完成状态码检查，因此 router 可在首字节前决定是否回退。
         """
         try:
-            async with self._client.stream("POST", "/chat/completions", json=payload) as resp:
+            async with self._client.stream(
+                "POST", "/chat/completions", json=payload,
+                headers=self._trace_headers(trace_id, parent_span_id),
+            ) as resp:
                 if resp.status_code != 200:
                     raw = await resp.aread()
                     body = _parse_json_bytes(raw)

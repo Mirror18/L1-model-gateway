@@ -140,8 +140,11 @@ def test_non_stream_success_records_usage_cost_and_trace(tmp_path):
     )
     assert resp.status_code == 200
     assert resp.headers["X-Trace-Id"] == "tr_custom_1"
+    assert resp.headers["X-Cost-Usd"] == "0.00200000"
     assert resp.json()["choices"][0]["message"]["content"] == "hello"
     assert clients["l0"].calls[0]["model"] == "qwen3-0.6b"
+    # 层间契约：X-Trace-Id 下传后端，L2→L1→L0 共用同一 trace_id
+    assert clients["l0"].trace_ids[-1] == "tr_custom_1"
 
     summary = client.get("/admin/usage", headers=ADMIN).json()
     assert summary["summary"] == {
@@ -287,6 +290,7 @@ def test_stream_passthrough_hides_usage_chunk_by_default(tmp_path):
     assert "he" in text and "data: [DONE]" in text
     assert '"usage"' not in text  # 客户端没要 include_usage → 末 usage chunk 被吞
     assert clients["l0"].calls[0]["stream_options"]["include_usage"] is True
+    assert clients["l0"].trace_ids[-1] == "tr_stream_1"
 
     item = client.get("/admin/usage", headers=ADMIN).json()["items"][0]
     assert (item["prompt_tokens"], item["completion_tokens"]) == (3, 4)
@@ -496,3 +500,20 @@ def test_admin_put_backends_replaces_and_refreshes_router(tmp_path):
     )
     assert dup.status_code == 400
     assert [b["name"] for b in client.get("/admin/backends", headers=ADMIN).json()["backends"]] == ["new"]
+
+def test_parent_span_header_is_linked_to_l1_and_backend(tmp_path):
+    b = backend("l0", ["qwen3-0.6b"])
+    clients = {"l0": FakeClient("l0")}
+    cfg, _, client, clients = make_env(tmp_path, [b], clients=clients)
+    key = issue(client)["key"]
+    resp = client.post(
+        "/v1/chat/completions",
+        json=CHAT_BODY,
+        headers={**auth_headers(key, trace_id="tr_parent_1"), "X-Parent-Span-Id": "sp_caller"},
+    )
+    assert resp.status_code == 200
+    l1_span = resp.headers["X-Span-Id"]
+    ev = trace_events(cfg)[0]
+    assert ev["span_id"] == l1_span
+    assert ev["parent_id"] == "sp_caller"
+    assert clients["l0"].parent_span_ids[-1] == l1_span

@@ -67,6 +67,8 @@ class FakeClient:
         self.chat_script = list(chat_script or [])
         self.stream_script = list(stream_script or [])
         self.calls: list[dict[str, Any]] = []
+        self.trace_ids: list[str | None] = []
+        self.parent_span_ids: list[str | None] = []
         self.closed = False
 
     @staticmethod
@@ -80,15 +82,31 @@ class FakeClient:
     async def list_models(self) -> list[str]:
         return list(self.models)
 
-    async def chat_completion(self, payload: dict[str, Any]) -> dict[str, Any]:
+    async def chat_completion(
+        self,
+        payload: dict[str, Any],
+        *,
+        trace_id: str | None = None,
+        parent_span_id: str | None = None,
+    ) -> dict[str, Any]:
         self.calls.append(dict(payload))
+        self.trace_ids.append(trace_id)
+        self.parent_span_ids.append(parent_span_id)
         if self.chat_script:
             item = self._resolve(self.chat_script.pop(0), payload)
             return item
         return default_completion(model=str(payload.get("model", "m")))
 
-    async def chat_completion_stream(self, payload: dict[str, Any]) -> AsyncIterator[str]:
+    async def chat_completion_stream(
+        self,
+        payload: dict[str, Any],
+        *,
+        trace_id: str | None = None,
+        parent_span_id: str | None = None,
+    ) -> AsyncIterator[str]:
         self.calls.append(dict(payload))
+        self.trace_ids.append(trace_id)
+        self.parent_span_ids.append(parent_span_id)
         if self.stream_script:
             item = self._resolve(self.stream_script.pop(0), payload)
             events = item

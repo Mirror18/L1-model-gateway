@@ -37,7 +37,8 @@ Bearer 鉴权 401 → RPM/日配额检查与预扣 429 → 路由选后端（跳
 - 流式透传时不整段缓冲；客户端未带 `stream_options.include_usage` 时网关内部注入
   `stream_options={"include_usage": true}` 采集准确 usage，仅含 usage 的末 chunk **不转发**给未请求它的客户端。
 - 流式响应一旦向客户端发出首个字节后不再回退；回退只发生在首字节之前。
-- 透传/生成 `X-Trace-Id`；服务端每请求追加一条 `layer="L1", kind="llm"` 事件到 `$AICODING_TRACE_DIR/trace.jsonl`。
+- 透传/生成 `X-Trace-Id`（并透传到后端）；服务端每请求追加一条 `layer="L1", kind="llm"` 事件到 `$AICODING_TRACE_DIR/trace.jsonl`。
+- 非流式成功响应带 `X-Cost-Usd` 响应头（8 位小数，由 L1 按后端单价计算，上层可直接复用，避免重复维护单价表）。
 
 ## 管理端点参数
 

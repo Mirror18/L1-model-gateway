@@ -56,11 +56,26 @@ class BackendClient(Protocol):
         """返回该后端声明的模型 id 列表。"""
         ...
 
-    async def chat_completion(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """非流式 chat completion，返回上游 JSON 响应体。"""
+    async def chat_completion(
+        self,
+        payload: dict[str, Any],
+        *,
+        trace_id: str | None = None,
+        parent_span_id: str | None = None,
+    ) -> dict[str, Any]:
+        """非流式 chat completion，返回上游 JSON 响应体。
+
+        `trace_id` 非空时通过 `X-Trace-Id` 透传给后端，供下游落同一条链路。
+        """
         ...
 
-    def chat_completion_stream(self, payload: dict[str, Any]) -> AsyncIterator[str]:
+    def chat_completion_stream(
+        self,
+        payload: dict[str, Any],
+        *,
+        trace_id: str | None = None,
+        parent_span_id: str | None = None,
+    ) -> AsyncIterator[str]:
         """流式 chat completion，逐事件产出 SSE 文本（每个事件以空行结束）。"""
         ...
 

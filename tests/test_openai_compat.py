@@ -37,6 +37,36 @@ async def test_chat_completion_success_and_headers():
 
 
 @pytest.mark.asyncio
+async def test_chat_completion_forwards_x_trace_id():
+    seen: dict[str, str | None] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["trace"] = request.headers.get("x-trace-id")
+        return httpx.Response(200, json={"id": "x", "choices": []})
+
+    client = _client(handler)
+    await client.chat_completion({"model": "m", "messages": []}, trace_id="tr_0123456789abcdef")
+    assert seen["trace"] == "tr_0123456789abcdef"
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stream_forwards_x_trace_id():
+    seen: dict[str, str | None] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["trace"] = request.headers.get("x-trace-id")
+        return httpx.Response(200, content=b'data: {"choices":[{"delta":{"content":"a"}}]}\n\n')
+
+    client = _client(handler)
+    _ = [ev async for ev in client.chat_completion_stream(
+        {"model": "m", "stream": True}, trace_id="tr_stream_trace"
+    )]
+    assert seen["trace"] == "tr_stream_trace"
+    await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_error_status_maps_retryable():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(503, json={"error": {"message": "overloaded"}})

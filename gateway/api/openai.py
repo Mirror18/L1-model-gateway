@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from gateway.api.context import AppContext
 from gateway.api.errors import error_response, gateway_error_response
-from gateway.api.trace import emit_llm_event, generate_trace_id
+from gateway.api.trace import emit_llm_event, generate_span_id, generate_trace_id
 from gateway.core import auth
 from gateway.core.router import GatewayError, StreamSession
 from gateway.core.usage import record_usage
@@ -39,6 +39,8 @@ def _trace(
     *,
     trace_id: str,
     model: str,
+    span_id: str | None = None,
+    parent_id: str | None = None,
     input_tokens: int = 0,
     output_tokens: int = 0,
     cost_usd: float = 0.0,
@@ -49,6 +51,8 @@ def _trace(
 ) -> None:
     emit_llm_event(
         trace_id=trace_id,
+        span_id=span_id,
+        parent_id=parent_id,
         model=model,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
@@ -74,6 +78,8 @@ def _record_error(
     backend_name: str = "",
     backend_errors: list[dict[str, Any]] | None = None,
     stream: bool = False,
+    span_id: str | None = None,
+    parent_id: str | None = None,
 ) -> None:
     """错误请求的 usage 行（成本 0）与 Trace 事件。"""
     err_text = f"{code}: {message}"
@@ -93,6 +99,8 @@ def _record_error(
     _trace(
         ctx,
         trace_id=trace_id,
+        span_id=span_id,
+        parent_id=parent_id,
         model=requested_model,
         latency_ms=latency_ms,
         status="error",
@@ -122,6 +130,8 @@ def _reject(
     latency_ms: float,
     headers: dict[str, str] | None = None,
     stream: bool = False,
+    span_id: str | None = None,
+    parent_id: str | None = None,
 ) -> JSONResponse:
     """限流/配额/参数类拒绝：落 usage + Trace，返回 OpenAI 错误体。"""
     _record_error(
@@ -133,6 +143,8 @@ def _reject(
         message=message,
         latency_ms=latency_ms,
         stream=stream,
+        span_id=span_id,
+        parent_id=parent_id,
     )
     hdrs = {"X-Trace-Id": trace_id}
     if headers:
@@ -205,6 +217,8 @@ async def _event_stream(
     today: str,
     reservation: int,
     client_wants_usage: bool,
+    span_id: str | None = None,
+    parent_id: str | None = None,
 ) -> AsyncIterator[str]:
     """逐块透传 SSE（不缓冲），旁路采集 usage，结束后记账并释放预扣。"""
     ttft_ms: float | None = None
@@ -255,6 +269,8 @@ async def _event_stream(
         _trace(
             ctx,
             trace_id=trace_id,
+            span_id=span_id,
+            parent_id=parent_id,
             model=requested_model,
             input_tokens=prompt_tokens,
             output_tokens=completion_tokens,
@@ -280,6 +296,8 @@ async def chat_completions(request: Request) -> Response:
     """鉴权 → RPM/配额预扣 → 路由（回退/冷却）→ 记账 → Trace → 返回。"""
     ctx = _ctx(request)
     trace_id = request.headers.get("x-trace-id") or generate_trace_id()
+    parent_id = request.headers.get("x-parent-span-id")
+    l1_span_id = generate_span_id()
     start = time.perf_counter()
 
     key = auth.verify_key(ctx.store, auth.parse_bearer(request.headers.get("authorization")))
@@ -287,6 +305,8 @@ async def chat_completions(request: Request) -> Response:
         _trace(
             ctx,
             trace_id=trace_id,
+            span_id=l1_span_id,
+            parent_id=parent_id,
             model="",
             latency_ms=_ms_since(start),
             status="error",
@@ -319,6 +339,8 @@ async def chat_completions(request: Request) -> Response:
             return _reject(
                 ctx,
                 trace_id=trace_id,
+                span_id=l1_span_id,
+                parent_id=parent_id,
                 key=key,
                 requested_model=requested_model,
                 status_code=400,
@@ -337,6 +359,8 @@ async def chat_completions(request: Request) -> Response:
             return _reject(
                 ctx,
                 trace_id=trace_id,
+                span_id=l1_span_id,
+                parent_id=parent_id,
                 key=key,
                 requested_model=requested_model,
                 status_code=429,
@@ -367,6 +391,8 @@ async def chat_completions(request: Request) -> Response:
             return _reject(
                 ctx,
                 trace_id=trace_id,
+                span_id=l1_span_id,
+                parent_id=parent_id,
                 key=key,
                 requested_model=requested_model,
                 status_code=429,
@@ -390,7 +416,9 @@ async def chat_completions(request: Request) -> Response:
 
         try:
             if stream:
-                session = await ctx.router.chat_stream(payload, requested_model)
+                session = await ctx.router.chat_stream(
+                    payload, requested_model, trace_id=trace_id, parent_span_id=l1_span_id
+                )
                 reservation = reserved
                 reserved = 0  # 预扣转交流生成器，在流结束时释放
                 return StreamingResponse(
@@ -404,6 +432,8 @@ async def chat_completions(request: Request) -> Response:
                         today=today,
                         reservation=reservation,
                         client_wants_usage=client_wants_usage,
+                        span_id=l1_span_id,
+                        parent_id=parent_id,
                     ),
                     media_type="text/event-stream",
                     headers={
@@ -413,7 +443,9 @@ async def chat_completions(request: Request) -> Response:
                     },
                 )
 
-            result = await ctx.router.chat(payload, requested_model)
+            result = await ctx.router.chat(
+                payload, requested_model, trace_id=trace_id, parent_span_id=l1_span_id
+            )
         except GatewayError as err:
             last_backend = (
                 err.backend_errors[-1]["backend"] if err.backend_errors else ""
@@ -431,6 +463,8 @@ async def chat_completions(request: Request) -> Response:
                 backend_name=last_backend,
                 backend_errors=err.backend_errors,
                 stream=stream,
+                span_id=l1_span_id,
+                parent_id=parent_id,
             )
             return gateway_error_response(err, headers={"X-Trace-Id": trace_id})
 
@@ -456,6 +490,8 @@ async def chat_completions(request: Request) -> Response:
         _trace(
             ctx,
             trace_id=trace_id,
+            span_id=l1_span_id,
+            parent_id=parent_id,
             model=requested_model,
             input_tokens=prompt_tokens,
             output_tokens=completion_tokens,
@@ -473,7 +509,14 @@ async def chat_completions(request: Request) -> Response:
                 "backend_errors": result.backend_errors,
             },
         )
-        return JSONResponse(content=result.response, headers={"X-Trace-Id": trace_id})
+        return JSONResponse(
+            content=result.response,
+            headers={
+                "X-Trace-Id": trace_id,
+                "X-Span-Id": l1_span_id,
+                "X-Cost-Usd": f"{rec.cost_usd:.8f}",
+            },
+        )
     finally:
         if reserved:
             ctx.limiter.release_quota(key.id, reserved, today)

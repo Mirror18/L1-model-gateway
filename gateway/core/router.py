@@ -272,7 +272,12 @@ class Router:
         )
 
     async def chat(
-        self, payload: dict[str, Any], requested_model: str
+        self,
+        payload: dict[str, Any],
+        requested_model: str,
+        *,
+        trace_id: str | None = None,
+        parent_span_id: str | None = None,
     ) -> RouteResult:
         """非流式路由与回退，最多尝试 routing.max_attempts 个候选后端。"""
         candidates = self.candidates(requested_model)
@@ -292,7 +297,9 @@ class Router:
             call_payload = dict(payload)
             call_payload["model"] = upstream
             try:
-                data = await client.chat_completion(call_payload)
+                data = await client.chat_completion(
+                    call_payload, trace_id=trace_id, parent_span_id=parent_span_id
+                )
             except BackendError as exc:
                 self._record(backend, exc, errors)
                 if not exc.retryable:
@@ -310,7 +317,12 @@ class Router:
         raise AssertionError("unreachable")
 
     async def chat_stream(
-        self, payload: dict[str, Any], requested_model: str
+        self,
+        payload: dict[str, Any],
+        requested_model: str,
+        *,
+        trace_id: str | None = None,
+        parent_span_id: str | None = None,
     ) -> StreamSession:
         """流式路由与回退：先取首事件确认建连成功，再交给调用方逐块透传。"""
         candidates = self.candidates(requested_model)
@@ -329,7 +341,9 @@ class Router:
             client = self._clients[backend.name]
             call_payload = dict(payload)
             call_payload["model"] = upstream
-            iterator = client.chat_completion_stream(call_payload)
+            iterator = client.chat_completion_stream(
+                call_payload, trace_id=trace_id, parent_span_id=parent_span_id
+            )
             try:
                 first_event: str | None = await anext(iterator)
             except StopAsyncIteration:
