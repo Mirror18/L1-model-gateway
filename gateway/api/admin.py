@@ -361,6 +361,63 @@ async def put_backends(request: Request, body: list[BackendUpsert]) -> Response:
     return JSONResponse(content=_backends_payload(ctx))
 
 
+class RoutingPatch(BaseModel):
+    """PATCH /admin/routing：在线调整故障转移/冷却策略（运行期内存生效）。"""
+
+    allowed_fails: int | None = None
+    fail_window_s: float | None = None
+    cooldown_s: float | None = None
+    max_attempts: int | None = None
+
+
+def _routing_payload(ctx: AppContext) -> dict[str, Any]:
+    r = ctx.config.routing
+    health = ctx.router.health_snapshot()
+    enabled = [b for b in ctx.router.backends() if b.enabled]
+    return {
+        "allowed_fails": r.allowed_fails,
+        "fail_window_s": r.fail_window_s,
+        "cooldown_s": r.cooldown_s,
+        "max_attempts": r.max_attempts,
+        "healthy_backends": sorted(
+            b.name
+            for b in enabled
+            if health.get(b.name, {}).get("cooldown_remaining_s", 0.0) <= 0
+        ),
+        "cooling_backends": sorted(
+            b.name
+            for b in enabled
+            if health.get(b.name, {}).get("cooldown_remaining_s", 0.0) > 0
+        ),
+    }
+
+
+@router.get("/routing")
+async def get_routing(request: Request) -> Response:
+    """查看当前故障转移/冷却/重试策略与渠道健康分组。"""
+    require_admin(request)
+    return JSONResponse(content=_routing_payload(_ctx(request)))
+
+
+@router.patch("/routing")
+async def patch_routing(request: Request, body: RoutingPatch) -> Response:
+    """在线调整故障转移策略（max_attempts / allowed_fails / fail_window_s / cooldown_s）。"""
+    ctx = _ctx(request)
+    require_admin(request)
+    r = ctx.config.routing
+    updates = body.model_dump(exclude_none=True)
+    if "allowed_fails" in updates and updates["allowed_fails"] <= 0:
+        raise GatewayError(400, "allowed_fails must be > 0", code="invalid_routing_config")
+    if "max_attempts" in updates and updates["max_attempts"] < 1:
+        raise GatewayError(400, "max_attempts must be >= 1", code="invalid_routing_config")
+    for key in ("fail_window_s", "cooldown_s"):
+        if key in updates and updates[key] <= 0:
+            raise GatewayError(400, f"{key} must be > 0", code="invalid_routing_config")
+    for key, value in updates.items():
+        setattr(r, key, value)
+    return JSONResponse(content=_routing_payload(ctx))
+
+
 @router.get("/backend-presets")
 async def get_backend_presets(request: Request) -> Response:
     """内置渠道模板（OpenAI / Anthropic / Gemini / DeepSeek / 中转 / 本地 L0）。"""

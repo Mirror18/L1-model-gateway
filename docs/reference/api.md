@@ -30,6 +30,8 @@
 | `DELETE` | `/admin/backends/{name}` | 移除渠道并热重载 |
 | `POST` | `/admin/backends/{name}/test` | 连通性即时探测，返回 `ok / latency_ms / models / error` |
 | `GET` | `/admin/backend-presets` | 内置渠道模板（OpenAI / Anthropic / Gemini / DeepSeek / 中转 / 本地 L0） |
+| `GET` | `/admin/routing` | 当前故障转移/冷却/重试策略与健康/冷却渠道分组 |
+| `PATCH` | `/admin/routing` | 在线调整 `allowed_fails / fail_window_s / cooldown_s / max_attempts`（运行期生效） |
 | `PUT` | `/admin/backends` | 以数组原子替换全部后端配置并刷新路由客户端 |
 | `GET` | `/admin/traces` | 流式倒序读取 `$AICODING_TRACE_DIR/*.jsonl`；支持 `limit`(1–1000)/`offset`/`trace_id`/`layer`/`status`/`kind` 过滤分页 |
 | `GET` | `/admin/traces/{trace_id}/tree` | 按 `span_id`/`parent_id` 重组 Span 调用树（甘特瀑布流数据源）；不存在 404 `trace_not_found` |
@@ -93,6 +95,7 @@ Bearer 鉴权 401 → RPM/TPM/日成本预算/日配额检查与预扣 429 → �
 | 400 | `invalid_request` | 客户端请求参数错误 |
 | 400 | `invalid_backend_config` | 后端配置校验失败（type/weight/models/model_map 等） |
 | 409 | `backend_exists` | `POST /admin/backends` 名称已存在 |
+| 400 | `invalid_routing_config` | `PATCH /admin/routing` 参数越界 |
 | 404 | `backend_not_found` | `PATCH/DELETE/test /admin/backends/{name}` 渠道不存在 |
 | 404 | `key_not_found` | `DELETE/PATCH /admin/keys/{key_id}` 找不到 Key |
 | 409 | `key_revoked` | 已吊销 Key 不可重新启用 |

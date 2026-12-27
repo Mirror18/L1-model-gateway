@@ -638,3 +638,20 @@ def test_key_tpm_and_daily_cost_budget_enforced(tmp_path):
     blocked = client.post("/v1/chat/completions", json=CHAT_BODY, headers=auth_headers(budget_key))
     assert blocked.status_code == 429
     assert blocked.json()["error"]["code"] == "budget_exceeded"
+
+
+def test_admin_routing_read_and_patch(tmp_path):
+    _, _, client, _ = make_env(tmp_path, [backend("l0", ["qwen3-0.6b"])])
+    routing = client.get("/admin/routing", headers=ADMIN).json()
+    assert routing["allowed_fails"] == 3 and routing["max_attempts"] == 2
+    assert routing["cooldown_s"] == 60 and "l0" in routing["healthy_backends"]
+
+    patched = client.patch(
+        "/admin/routing", json={"max_attempts": 3, "allowed_fails": 5, "cooldown_s": 30}, headers=ADMIN
+    )
+    assert patched.status_code == 200, patched.text
+    body = patched.json()
+    assert body["max_attempts"] == 3 and body["allowed_fails"] == 5 and body["cooldown_s"] == 30
+
+    bad = client.patch("/admin/routing", json={"max_attempts": 0}, headers=ADMIN)
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "invalid_routing_config"
