@@ -115,6 +115,42 @@ class FakeClient:
         for ev in events:
             yield ev
 
+    async def post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        trace_id: str | None = None,
+        parent_span_id: str | None = None,
+    ) -> dict[str, Any]:
+        self.calls.append(dict(payload))
+        self.trace_ids.append(trace_id)
+        self.parent_span_ids.append(parent_span_id)
+        if self.chat_script:
+            return self._resolve(self.chat_script.pop(0), payload)
+        if path == "/embeddings":
+            inputs = payload.get("input")
+            texts = [inputs] if isinstance(inputs, str) else list(inputs or [])
+            return {
+                "object": "list",
+                "data": [
+                    {"object": "embedding", "index": i, "embedding": [0.1, 0.2, 0.3]}
+                    for i in range(len(texts))
+                ],
+                "model": str(payload.get("model", "m")),
+                "usage": {"prompt_tokens": len(texts), "total_tokens": len(texts)},
+            }
+        if path == "/rerank":
+            docs = list(payload.get("documents") or [])
+            return {
+                "model": str(payload.get("model", "m")),
+                "results": [
+                    {"index": i, "relevance_score": round(1.0 - i * 0.1, 4)}
+                    for i in range(len(docs))
+                ],
+            }
+        return default_completion(model=str(payload.get("model", "m")))
+
     async def aclose(self) -> None:
         self.closed = True
 
@@ -165,6 +201,9 @@ def backend(
     price_output: float = 0.0,
     base_url: str | None = None,
     weight: int = 1,
+    context_window: int = 0,
+    max_output_tokens: int = 0,
+    model_types: dict[str, str] | None = None,
 ) -> BackendConfig:
     """构造测试用 BackendConfig。"""
     return BackendConfig(
@@ -177,6 +216,9 @@ def backend(
         enabled=enabled,
         price_input_per_1m_usd=price_input,
         price_output_per_1m_usd=price_output,
+        context_window=context_window,
+        max_output_tokens=max_output_tokens,
+        model_types=dict(model_types or {}),
     )
 
 

@@ -377,7 +377,27 @@ class Router:
         parent_span_id: str | None = None,
     ) -> RouteResult:
         """非流式路由与回退，最多尝试 routing.max_attempts 个候选后端。"""
-        candidates = self.candidates(requested_model)
+        return await self.post_json(
+            "/chat/completions",
+            payload,
+            requested_model,
+            trace_id=trace_id,
+            parent_span_id=parent_span_id,
+        )
+
+    async def post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        requested_model: str,
+        *,
+        kind: str = "chat",
+        candidates: list[BackendRecord] | None = None,
+        trace_id: str | None = None,
+        parent_span_id: str | None = None,
+    ) -> RouteResult:
+        """向候选后端转发任意 JSON POST（chat / embeddings / rerank），带回退与冷却。"""
+        candidates = candidates if candidates is not None else self.candidates(requested_model)
         if not candidates:
             raise GatewayError(
                 404,
@@ -394,8 +414,11 @@ class Router:
             call_payload = dict(payload)
             call_payload["model"] = upstream
             try:
-                data = await client.chat_completion(
-                    call_payload, trace_id=trace_id, parent_span_id=parent_span_id
+                data = await client.post_json(
+                    path,
+                    call_payload,
+                    trace_id=trace_id,
+                    parent_span_id=parent_span_id,
                 )
             except BackendError as exc:
                 self._record(backend, exc, errors)

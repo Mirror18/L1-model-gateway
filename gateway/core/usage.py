@@ -23,6 +23,7 @@ def record_usage(
     error: str | None = None,
     attempts: int = 1,
     stream: bool = False,
+    endpoint: str = "chat",
 ) -> UsageRecord:
     """按后端单价快照计算成本并追加一条 usage 记录。
 
@@ -56,6 +57,7 @@ def record_usage(
         cost_usd=cost,
         attempts=attempts,
         stream=stream,
+        endpoint=endpoint,
     )
     store.insert_usage(rec)
     return rec

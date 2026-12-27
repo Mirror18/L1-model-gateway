@@ -480,3 +480,20 @@ class AnthropicClient:
                             }
                         )
                     yield "data: [DONE]\n\n"
+
+
+    async def post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        trace_id: str | None = None,
+        parent_span_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Anthropic 协议不支持 embeddings/rerank 等 JSON 端点，抛可回退错误。"""
+        raise BackendError(
+            f"anthropic backend does not support {path}",
+            status_code=404,
+            kind="protocol",
+            retryable=True,
+        )

@@ -94,6 +94,10 @@ class BackendConfig:
     price_input_per_1m_usd: float = 0.0
     price_output_per_1m_usd: float = 0.0
     enabled: bool = True
+    # 模型能力元数据（供 /v1/models 聚合与 L4 上下文预算使用）
+    context_window: int = 0
+    max_output_tokens: int = 0
+    model_types: dict[str, str] = field(default_factory=dict)
 
     def resolved_api_key(self) -> str:
         """返回实际调用使用的密钥：优先环境变量，其次显式 api_key。"""
@@ -186,6 +190,11 @@ class GatewayConfig:
                     price_input_per_1m_usd=float(item.get("price_input_per_1m_usd", 0.0)),
                     price_output_per_1m_usd=float(item.get("price_output_per_1m_usd", 0.0)),
                     enabled=bool(item.get("enabled", True)),
+                    context_window=int(item.get("context_window", 0)),
+                    max_output_tokens=int(item.get("max_output_tokens", 0)),
+                    model_types={
+                        str(k): str(v) for k, v in (item.get("model_types") or {}).items()
+                    },
                 )
             )
         cfg = cls(
@@ -251,6 +260,20 @@ def validate_backend(backend: BackendConfig) -> None:
         raise ConfigError(f"后端 {backend.name}: weight 必须 >= 1")
     if backend.price_input_per_1m_usd < 0 or backend.price_output_per_1m_usd < 0:
         raise ConfigError(f"后端 {backend.name}: 单价不能为负")
+    if backend.context_window < 0 or backend.max_output_tokens < 0:
+        raise ConfigError(f"后端 {backend.name}: context_window / max_output_tokens 不能为负")
+    if backend.max_output_tokens and backend.context_window and (
+        backend.max_output_tokens > backend.context_window
+    ):
+        raise ConfigError(f"后端 {backend.name}: max_output_tokens 不能大于 context_window")
+    invalid_types = {
+        k: v for k, v in backend.model_types.items()
+        if v not in ("chat", "embedding", "rerank")
+    }
+    if invalid_types:
+        raise ConfigError(
+            f"后端 {backend.name}: model_types 仅支持 chat|embedding|rerank: {invalid_types}"
+        )
 
 
 def validate_config(cfg: GatewayConfig) -> None:

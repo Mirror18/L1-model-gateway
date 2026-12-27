@@ -81,6 +81,9 @@ class BackendRecord:
     price_input_per_1m_usd: float = 0.0
     price_output_per_1m_usd: float = 0.0
     enabled: bool = True
+    context_window: int = 0
+    max_output_tokens: int = 0
+    model_types: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_config(cls, b: BackendConfig) -> "BackendRecord":
@@ -99,6 +102,9 @@ class BackendRecord:
             price_input_per_1m_usd=b.price_input_per_1m_usd,
             price_output_per_1m_usd=b.price_output_per_1m_usd,
             enabled=b.enabled,
+            context_window=b.context_window,
+            max_output_tokens=b.max_output_tokens,
+            model_types=dict(b.model_types),
         )
 
     def to_config(self) -> BackendConfig:
@@ -117,6 +123,9 @@ class BackendRecord:
             price_input_per_1m_usd=self.price_input_per_1m_usd,
             price_output_per_1m_usd=self.price_output_per_1m_usd,
             enabled=self.enabled,
+            context_window=self.context_window,
+            max_output_tokens=self.max_output_tokens,
+            model_types=dict(self.model_types),
         )
 
     def resolved_api_key(self) -> str:
@@ -141,6 +150,9 @@ class BackendRecord:
             "price_input_per_1m_usd": self.price_input_per_1m_usd,
             "price_output_per_1m_usd": self.price_output_per_1m_usd,
             "enabled": self.enabled,
+            "context_window": self.context_window,
+            "max_output_tokens": self.max_output_tokens,
+            "model_types": dict(self.model_types),
         }
 
 
@@ -164,6 +176,7 @@ class UsageRecord:
     cost_usd: float = 0.0
     attempts: int = 1
     stream: bool = False
+    endpoint: str = "chat"
     id: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -177,6 +190,7 @@ class UsageRecord:
             "requested_model": self.requested_model,
             "upstream_model": self.upstream_model,
             "backend": self.backend,
+            "endpoint": self.endpoint,
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.prompt_tokens + self.completion_tokens,
@@ -195,6 +209,7 @@ _USAGE_FILTER_COLUMNS = {
     "tenant": "tenant",
     "model": "requested_model",
     "backend": "backend",
+    "endpoint": "endpoint",
 }
 
 _GROUP_COLUMNS = {
@@ -290,8 +305,9 @@ class Store:
                     """INSERT INTO backends
                        (name, type, base_url, api_key, api_key_env, models, model_map,
                         priority, weight, timeout_s, price_input_per_1m_usd,
-                        price_output_per_1m_usd, enabled)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        price_output_per_1m_usd, enabled, context_window,
+                        max_output_tokens, model_types)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT (name) DO NOTHING""",
                     (
                         rec.name,
@@ -307,6 +323,9 @@ class Store:
                         rec.price_input_per_1m_usd,
                         rec.price_output_per_1m_usd,
                         rec.enabled,
+                        rec.context_window,
+                        rec.max_output_tokens,
+                        Jsonb(rec.model_types),
                     ),
                 )
                 inserted += cur.rowcount
@@ -335,6 +354,9 @@ class Store:
             price_input_per_1m_usd=row["price_input_per_1m_usd"],
             price_output_per_1m_usd=row["price_output_per_1m_usd"],
             enabled=bool(row["enabled"]),
+            context_window=int(row.get("context_window") or 0),
+            max_output_tokens=int(row.get("max_output_tokens") or 0),
+            model_types=_json_value(row.get("model_types")) or {},
         )
 
     def list_backends(self) -> list[BackendRecord]:
@@ -355,8 +377,9 @@ class Store:
             """INSERT INTO backends
                (name, type, base_url, api_key, api_key_env, models, model_map,
                 priority, weight, timeout_s, price_input_per_1m_usd,
-                price_output_per_1m_usd, enabled)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                price_output_per_1m_usd, enabled, context_window,
+                max_output_tokens, model_types)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
             (
                 rec.name,
                 rec.type,
@@ -371,6 +394,9 @@ class Store:
                 rec.price_input_per_1m_usd,
                 rec.price_output_per_1m_usd,
                 rec.enabled,
+                rec.context_window,
+                rec.max_output_tokens,
+                Jsonb(rec.model_types),
             ),
         )
 
@@ -381,8 +407,9 @@ class Store:
                 """INSERT INTO backends
                    (name, type, base_url, api_key, api_key_env, models, model_map,
                     priority, weight, timeout_s, price_input_per_1m_usd,
-                    price_output_per_1m_usd, enabled)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    price_output_per_1m_usd, enabled, context_window,
+                    max_output_tokens, model_types)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (name) DO NOTHING""",
                 (
                     rec.name,
@@ -398,6 +425,9 @@ class Store:
                     rec.price_input_per_1m_usd,
                     rec.price_output_per_1m_usd,
                     rec.enabled,
+                    rec.context_window,
+                    rec.max_output_tokens,
+                    Jsonb(rec.model_types),
                 ),
             )
             return cur.rowcount > 0
@@ -409,7 +439,8 @@ class Store:
                 """UPDATE backends SET type = %s, base_url = %s, api_key = %s,
                        api_key_env = %s, models = %s, model_map = %s, priority = %s,
                        weight = %s, timeout_s = %s, price_input_per_1m_usd = %s,
-                       price_output_per_1m_usd = %s, enabled = %s
+                       price_output_per_1m_usd = %s, enabled = %s, context_window = %s,
+                       max_output_tokens = %s, model_types = %s
                    WHERE name = %s""",
                 (
                     rec.type,
@@ -424,6 +455,9 @@ class Store:
                     rec.price_input_per_1m_usd,
                     rec.price_output_per_1m_usd,
                     rec.enabled,
+                    rec.context_window,
+                    rec.max_output_tokens,
+                    Jsonb(rec.model_types),
                     rec.name,
                 ),
             )
@@ -569,8 +603,8 @@ class Store:
                 """INSERT INTO usage
                    (ts, trace_id, key_id, tenant, requested_model, upstream_model, backend,
                     prompt_tokens, completion_tokens, latency_ms, ttft_ms, status, error,
-                    cost_usd, attempts, stream)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    cost_usd, attempts, stream, endpoint)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    RETURNING id""",
                 (
                     record.ts,
@@ -589,6 +623,7 @@ class Store:
                     record.cost_usd,
                     record.attempts,
                     record.stream,
+                    record.endpoint,
                 ),
             ).fetchone()
             record.id = int(row["id"])
@@ -621,6 +656,7 @@ class Store:
         tenant: str | None = None,
         model: str | None = None,
         backend: str | None = None,
+        endpoint: str | None = None,
         since: str | None = None,
         until: str | None = None,
     ) -> tuple[str, list[Any]]:
@@ -631,6 +667,7 @@ class Store:
             ("tenant", tenant),
             ("model", model),
             ("backend", backend),
+            ("endpoint", endpoint),
         ):
             if value:
                 clauses.append(f"{_USAGE_FILTER_COLUMNS[name]} = %s")
@@ -663,6 +700,7 @@ class Store:
             cost_usd=row["cost_usd"],
             attempts=row["attempts"],
             stream=bool(row["stream"]),
+            endpoint=row.get("endpoint") or "chat",
         )
 
     def query_usage(
@@ -672,6 +710,7 @@ class Store:
         tenant: str | None = None,
         model: str | None = None,
         backend: str | None = None,
+        endpoint: str | None = None,
         since: str | None = None,
         until: str | None = None,
         limit: int = 100,
@@ -679,7 +718,8 @@ class Store:
     ) -> list[UsageRecord]:
         """按过滤条件查询 usage 明细，按时间倒序。"""
         where, params = self._usage_where(
-            key_id=key_id, tenant=tenant, model=model, backend=backend, since=since, until=until
+            key_id=key_id, tenant=tenant, model=model, backend=backend,
+            endpoint=endpoint, since=since, until=until
         )
         with self._pool.connection() as conn:
             rows = conn.execute(
@@ -695,12 +735,14 @@ class Store:
         tenant: str | None = None,
         model: str | None = None,
         backend: str | None = None,
+        endpoint: str | None = None,
         since: str | None = None,
         until: str | None = None,
     ) -> dict[str, Any]:
         """汇总请求数、token 与成本。"""
         where, params = self._usage_where(
-            key_id=key_id, tenant=tenant, model=model, backend=backend, since=since, until=until
+            key_id=key_id, tenant=tenant, model=model, backend=backend,
+            endpoint=endpoint, since=since, until=until
         )
         with self._pool.connection() as conn:
             row = conn.execute(
@@ -731,6 +773,7 @@ class Store:
         tenant: str | None = None,
         model: str | None = None,
         backend: str | None = None,
+        endpoint: str | None = None,
         since: str | None = None,
         until: str | None = None,
     ) -> list[dict[str, Any]]:
@@ -739,7 +782,8 @@ class Store:
             raise ValueError(f"不支持的 group_by: {group_by}")
         expr = _GROUP_COLUMNS[group_by]
         where, params = self._usage_where(
-            key_id=key_id, tenant=tenant, model=model, backend=backend, since=since, until=until
+            key_id=key_id, tenant=tenant, model=model, backend=backend,
+            endpoint=endpoint, since=since, until=until
         )
         with self._pool.connection() as conn:
             rows = conn.execute(

@@ -78,9 +78,22 @@ class OpenAICompatClient:
         parent_span_id: str | None = None,
     ) -> dict[str, Any]:
         """POST /chat/completions（非流式），原样返回上游 JSON。"""
+        return await self.post_json(
+            "/chat/completions", payload, trace_id=trace_id, parent_span_id=parent_span_id
+        )
+
+    async def post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        trace_id: str | None = None,
+        parent_span_id: str | None = None,
+    ) -> dict[str, Any]:
+        """向任意 JSON POST 端点发请求（/chat/completions、/embeddings、/rerank）。"""
         try:
             resp = await self._client.post(
-                "/chat/completions", json=payload,
+                path, json=payload,
                 headers=self._trace_headers(trace_id, parent_span_id),
             )
         except httpx.TimeoutException as exc:
@@ -92,7 +105,7 @@ class OpenAICompatClient:
             message = _extract_error_message(data) or f"upstream status {resp.status_code}"
             raise BackendError(message, status_code=resp.status_code, body=data)
         if not isinstance(data, dict):
-            raise BackendError("invalid completion response", kind="protocol", retryable=False, body=data)
+            raise BackendError("invalid json response", kind="protocol", retryable=False, body=data)
         return data
 
     async def chat_completion_stream(

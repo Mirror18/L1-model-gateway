@@ -67,6 +67,19 @@ class BackendClient(Protocol):
 
         `trace_id` 非空时通过 `X-Trace-Id` 透传给后端，供下游落同一条链路。
         """
+        return await self.post_json(
+            "/chat/completions", payload, trace_id=trace_id, parent_span_id=parent_span_id
+        )
+
+    async def post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        trace_id: str | None = None,
+        parent_span_id: str | None = None,
+    ) -> dict[str, Any]:
+        """向该后端的任意 JSON POST 端点发请求（/embeddings、/rerank 等）。"""
         ...
 
     def chat_completion_stream(

@@ -193,6 +193,12 @@ def _cmd_backends(args: argparse.Namespace) -> int:
                     price_input_per_1m_usd=float(item.get("price_input_per_1m_usd", 0.0)),
                     price_output_per_1m_usd=float(item.get("price_output_per_1m_usd", 0.0)),
                     enabled=bool(item.get("enabled", True)),
+                    weight=int(item.get("weight", 1)),
+                    context_window=int(item.get("context_window", 0)),
+                    max_output_tokens=int(item.get("max_output_tokens", 0)),
+                    model_types={
+                        str(k): str(v) for k, v in (item.get("model_types") or {}).items()
+                    },
                 )
             )
         # 复用配置校验：重名/非法字段直接拒绝，不写入 DB

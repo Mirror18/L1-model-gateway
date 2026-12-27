@@ -57,6 +57,9 @@ class BackendUpsert(BaseModel):
     price_input_per_1m_usd: float = 0.0
     price_output_per_1m_usd: float = 0.0
     enabled: bool = True
+    context_window: int = 0
+    max_output_tokens: int = 0
+    model_types: dict[str, str] = Field(default_factory=dict)
 
 
 class BackendPatch(BaseModel):
@@ -74,6 +77,9 @@ class BackendPatch(BaseModel):
     price_input_per_1m_usd: float | None = None
     price_output_per_1m_usd: float | None = None
     enabled: bool | None = None
+    context_window: int | None = None
+    max_output_tokens: int | None = None
+    model_types: dict[str, str] | None = None
 
 
 def _record_from_upsert(item: BackendUpsert) -> BackendRecord:
@@ -91,6 +97,9 @@ def _record_from_upsert(item: BackendUpsert) -> BackendRecord:
         price_input_per_1m_usd=item.price_input_per_1m_usd,
         price_output_per_1m_usd=item.price_output_per_1m_usd,
         enabled=item.enabled,
+        context_window=item.context_window,
+        max_output_tokens=item.max_output_tokens,
+        model_types=dict(item.model_types),
     )
 
 
@@ -262,6 +271,7 @@ def _usage_filters(
     backend: str | None,
     since: str | None,
     until: str | None,
+    endpoint: str | None = None,
 ) -> dict[str, Any]:
     return {
         "key_id": key_id,
@@ -270,6 +280,7 @@ def _usage_filters(
         "backend": backend,
         "since": since,
         "until": until,
+        "endpoint": endpoint,
     }
 
 
@@ -280,6 +291,7 @@ async def get_usage(
     tenant: str | None = None,
     model: str | None = None,
     backend: str | None = None,
+    endpoint: str | None = None,
     since: str | None = None,
     until: str | None = None,
     group_by: GroupBy | None = None,
@@ -289,7 +301,7 @@ async def get_usage(
     """查询用量：不带 group_by 返回明细，带 group_by 返回聚合。"""
     ctx = _ctx(request)
     require_admin(request)
-    filters = _usage_filters(key_id, tenant, model, backend, since, until)
+    filters = _usage_filters(key_id, tenant, model, backend, since, until, endpoint)
     summary = ctx.store.usage_summary(**filters)
     if group_by:
         rows = ctx.store.aggregate_usage(group_by=group_by, **filters)
@@ -470,6 +482,9 @@ async def patch_backend(request: Request, name: str, body: BackendPatch) -> Resp
         "price_input_per_1m_usd",
         "price_output_per_1m_usd",
         "enabled",
+        "context_window",
+        "max_output_tokens",
+        "model_types",
     ):
         value = getattr(body, field_name)
         if value is not None:
