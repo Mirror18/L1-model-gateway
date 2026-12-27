@@ -31,6 +31,8 @@
 | `POST` | `/admin/backends/{name}/test` | 连通性即时探测，返回 `ok / latency_ms / models / error` |
 | `GET` | `/admin/backend-presets` | 内置渠道模板（OpenAI / Anthropic / Gemini / DeepSeek / 中转 / 本地 L0） |
 | `PUT` | `/admin/backends` | 以数组原子替换全部后端配置并刷新路由客户端 |
+| `GET` | `/admin/traces` | 流式倒序读取 `$AICODING_TRACE_DIR/*.jsonl`；支持 `limit`(1–1000)/`offset`/`trace_id`/`layer`/`status`/`kind` 过滤分页 |
+| `GET` | `/admin/traces/{trace_id}/tree` | 按 `span_id`/`parent_id` 重组 Span 调用树（甘特瀑布流数据源）；不存在 404 `trace_not_found` |
 
 ## `POST /v1/chat/completions` 处理顺序
 
@@ -64,6 +66,17 @@ Bearer 鉴权 401 → RPM/TPM/日成本预算/日配额检查与预扣 429 → �
 - `PUT /admin/backends` 请求体为 `BackendUpsert` 数组，字段与 `BackendRecord` 一致；
   400 `invalid_backend_config` 表示校验失败或重名。
 
+## Trace 查询端点
+
+- `GET /admin/traces` 返回 `{items, limit, offset, returned, has_more, files}`；`items` 按文件 mtime 倒序 + 文件内行倒序产出，
+  遇非法 JSON 行跳过；多文件按 `mtime_ns` 倒序拼接。
+- `GET /admin/traces/{trace_id}/tree` 返回 `{trace_id, summary, tree}`：
+  - `summary`：`span_count / root_count / layers / status(ok|error) / error_count / started_at / finished_at /
+    total_latency_ms / total_cost_usd / total_input_tokens / total_output_tokens / errors[]`；
+  - 每个节点：`span_id/parent_id/layer/kind/name/model/status/error/ts/latency_ms/start_offset_ms/end_offset_ms/
+    input_tokens/output_tokens/cost_usd/attrs/depth/children[]`，根节点按 `start_offset_ms` 排序；
+  - 孤儿节点（parent 缺失）提升为根；互相引用的环会被断开择优提升为根，不会无限递归。
+
 ## 错误体与错误码
 
 统一 OpenAI 风格错误体（上游 4xx 不回退时原样透传原始错误体）：
@@ -84,6 +97,7 @@ Bearer 鉴权 401 → RPM/TPM/日成本预算/日配额检查与预扣 429 → �
 | 404 | `key_not_found` | `DELETE/PATCH /admin/keys/{key_id}` 找不到 Key |
 | 409 | `key_revoked` | 已吊销 Key 不可重新启用 |
 | 404 | `model_not_found` | 无任何 enabled 候选后端命中请求模型 |
+| 404 | `trace_not_found` | `/admin/traces/{trace_id}/tree` 查不到该链路事件 |
 | 408 | `upstream_client_error` | 上游 408（可回退失败分类之一） |
 | 429 | `rate_limit_exceeded` | 每 Key 滑动窗口 RPM 超限（带 `Retry-After`） |
 | 429 | `quota_exceeded` | 当日 token 配额（含预扣）超限 |

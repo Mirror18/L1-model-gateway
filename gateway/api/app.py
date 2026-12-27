@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from gateway.api import admin, openai
+from gateway.api import admin, openai, traces
 from gateway.api.context import AppContext
 from gateway.core.ratelimit import RateLimiter
 from gateway.core.router import GatewayError, Router
@@ -75,4 +75,5 @@ def create_app(
 
     app.include_router(openai.router)
     app.include_router(admin.router)
+    app.include_router(traces.router)
     return app

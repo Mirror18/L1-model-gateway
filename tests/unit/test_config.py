@@ -27,13 +27,21 @@ def test_load_example_toml():
     assert cfg.routing.allowed_fails == 3
     assert cfg.routing.max_attempts == 2
     names = [b.name for b in cfg.backends]
-    assert names == ["l0-local", "ollama-local", "cloud-openai"]
+    assert names == [
+        "l0-local", "deepseek", "openai", "anthropic", "gemini", "openai-compat",
+    ]
     l0 = cfg.backends[0]
     assert l0.enabled and l0.models == ["qwen3-0.6b"]
-    assert l0.base_url == "http://127.0.0.1:8000/v1"
-    cloud = cfg.backends[2]
-    assert cloud.api_key_env == "OPENAI_API_KEY"
-    assert cloud.price_input_per_1m_usd == 0.15
+    assert l0.base_url == "http://127.0.0.1:8000/v1" and l0.type == "l0"
+    deepseek = cfg.backends[1]
+    assert deepseek.model_map == {"deepseek-v3": "deepseek-chat"}
+    openai = cfg.backends[2]
+    assert openai.api_key_env == "OPENAI_API_KEY"
+    assert openai.price_input_per_1m_usd == 0.15 and openai.type == "openai"
+    assert cfg.backends[3].type == "anthropic"
+    assert cfg.backends[4].type == "gemini"
+    assert cfg.backends[5].type == "openai_compat"
+    assert all(b.weight == 1 for b in cfg.backends)
 
 
 def test_env_overrides(monkeypatch):
@@ -71,7 +79,7 @@ def test_missing_explicit_file_raises(tmp_path):
 def test_env_config_path(monkeypatch, tmp_path):
     monkeypatch.setenv("AICODING_GATEWAY_CONFIG", str(EXAMPLE))
     cfg = GatewayConfig.load()
-    assert len(cfg.backends) == 3
+    assert len(cfg.backends) == 6
 
 
 def test_duplicate_backend_names_rejected():
