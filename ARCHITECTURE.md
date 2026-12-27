@@ -25,8 +25,8 @@ gateway/core/              网关核心（纯逻辑，与 HTTP / SDK 无关）
         ├──────────────▶ gateway/backends/   后端适配（OpenAI 兼容协议） [P2]
         │                 base.py             BackendClient 协议 + 数据类
         │                 openai_compat.py    httpx 客户端（非流式 + SSE）
-        └──────────────▶ gateway/store/      持久化（SQLite）             [P1]
-                          sqlite.py           keys / backends / usage 三张表
+        └──────────────▶ gateway/store/      持久化（PostgreSQL）           [P1]
+                          postgres.py         keys / backends / usage 三张表（Flyway 管理 l1 schema）
         │
         ▼
 gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游依赖） [P1]
@@ -38,7 +38,7 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 - `core` 不 import `fastapi`，不碰 `Request` / `Response` / `StreamingResponse`；
   路由和回退核心用纯 async 函数 + 数据类，便于单测不起 HTTP 服务。
 - `backends` 只依赖 `httpx` 与配置数据类，**不依赖 `core`、`store`、`api`**。
-- `store` 只依赖标准库 `sqlite3` 与配置，不依赖 `core`（返回普通 dataclass/dict）。
+- `store` 只依赖 `psycopg` 连接池与配置，不依赖 `core`（返回普通 dataclass/dict）；表结构由 Flyway 迁移管理。
 - `config` 不 import 任何 `gateway.*` 模块。
 - `trace` 是横切工具，只依赖标准库；`api` 调它，`core` 不调（core 与追踪解耦，由 api 层统一落事件）。
 
@@ -48,7 +48,7 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 |---|---|---|---|
 | 配置 | `gateway/config.py` | `GatewayConfig.load(path?)`；`BackendConfig`、`ServerConfig`；env 覆盖 | P1 |
 | 入口 | `gateway/__main__.py` | `main()` → `serve` / `check` / `keys` / `usage` / `backends` | P1 |
-| 存储 | `gateway/store/sqlite.py` | `Store`：`init_schema`；keys / backends / usage 的 CRUD 与聚合 | P1 |
+| 存储 | `gateway/store/postgres.py` | `Store(db_url, schema=l1)`：`verify_schema`；keys / backends / usage 的 CRUD 与聚合 | P1 |
 | 后端协议 | `gateway/backends/base.py` | `BackendClient` 协议：`list_models()`、`chat_completion(payload)`、`chat_completion_stream(payload)`；`BackendError` | P2 |
 | 后端实现 | `gateway/backends/openai_compat.py` | `OpenAICompatClient(base_url, api_key, timeout)`，覆盖 L0 / Ollama / 云端 | P2 |
 | 路由 | `gateway/core/router.py` | `Router.candidates(model)`（按 priority 排序、冷却跳过）、`Router.chat(...)` / `Router.chat_stream(...)`（含 1 级回退）；`BackendHealth` 冷却状态 | P2/P5 |
@@ -110,7 +110,7 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 - **每日 token 配额**：已用 token 从 `usage` 表按 UTC 自然日 `SUM(prompt_tokens + completion_tokens)` 聚合；
   请求前预扣（见 §3.1），校验 `当日已用 + 在途预扣 + 本次预扣 > 配额` 则返回 429 `quota_exceeded`。
   `rpm_limit <= 0` 或 `daily_token_quota <= 0` 视为不限（借鉴 one-api `UnlimitedQuota`），便于本地开发 Key。
-- MVP 明确接受单进程内存/单文件 SQLite；Redis 分布式限流与 PostgreSQL 属于后续迭代，不在 MVP 内。
+- 限流状态存 Redis 共享（跨进程一致），持久化统一收口 PostgreSQL（`l1` schema），SQLite 已彻底退役。
 
 ### 3.5 流式透传与用量
 
@@ -126,7 +126,7 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 - 每笔 `usage` 记录**快照** `cost_usd` = `prompt/1e6*input_price + completion/1e6*output_price`；
   后续改价不回溯历史。
 
-### 3.7 持久化模型（SQLite，WAL 模式，默认 `data/gateway.db`）
+### 3.7 持久化模型（PostgreSQL `l1` schema，Flyway 迁移 `migrations/V1__init_schema.sql`）
 
 | 表 | 关键列 |
 |---|---|
@@ -187,7 +187,7 @@ L1-model-gateway/
 │   ├── api/             # P4：app / openai / admin / trace
 │   ├── core/            # P2/P3/P5：auth / ratelimit / router / usage / cost
 │   ├── backends/        # P2：base / openai_compat
-│   └── store/           # P1：sqlite
+│   └── store/           # P1：postgres（PostgreSQL + psycopg 连接池）
 ├── tests/               # pytest 测试，test_<模块>.py
 ├── benchmark/           # P6：run.py + report.md（results.json gitignored）
 └── docs/                # Diátaxis 四象限 + phase-reports

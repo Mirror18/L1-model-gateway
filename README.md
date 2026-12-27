@@ -8,7 +8,7 @@
 
 - **P0–P6 全部完成**，66 项测试全绿（含真实 L0 集成）；
 - 网关引入延迟：TTFT 46.28 → 53.40 ms（**+7.12 ms**，< 50 ms 验收线）；
-- 3 张 SQLite 表：`api_keys` / `backends` / `usage`（WAL 模式）；
+- 3 张 PostgreSQL 表（`l1` schema，Flyway 管理）：`api_keys` / `backends` / `usage`；
 - 设计借鉴 LiteLLM / one-api 等成熟项目，详见 [`docs/explanation/references.md`](docs/explanation/references.md)。
 
 ## 快速开始

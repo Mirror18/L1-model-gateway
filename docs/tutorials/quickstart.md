@@ -11,7 +11,7 @@ cp docs/config.example.toml gateway.toml
 .venv/bin/python -m gateway check --config gateway.toml
 ```
 
-`check` 校验 TOML、创建 SQLite 三张表（`data/gateway.db`，WAL）、把 TOML 后端 seed 进 DB（同名保留 DB 值），
+`check` 校验 TOML、确认 PostgreSQL `l1` schema 已迁移、把 TOML 后端 seed 进 DB（同名保留 DB 值），
 输出 JSON 摘要。
 
 ## 2. 启动服务

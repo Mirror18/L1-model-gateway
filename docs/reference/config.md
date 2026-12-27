@@ -1,7 +1,7 @@
 # L1 模型网关 · 配置参考
 
 > 事实清单；配置类与校验逻辑见 `gateway/config.py`，示例见 `docs/config.example.toml`（保持原位，被测试引用）。
-> 后端与 Key 的运行态真相源是 SQLite DB；TOML 仅在启动时 seed 后端。
+> 后端与 Key 的运行态真相源是 PostgreSQL（`l1` schema，Flyway 迁移 `migrations/`）；TOML 仅在启动时 seed 后端。
 
 ## TOML 结构
 
@@ -11,7 +11,9 @@
 |---|---|---|---|
 | `host` | str | `"127.0.0.1"` | 监听地址 |
 | `port` | int | `8100` | 监听端口，校验 `0 < port < 65536` |
-| `db_path` | str | `"data/gateway.db"` | SQLite 文件路径 |
+| `database_url` | str | `"postgresql://aicoding:aicoding@127.0.0.1:55432/aicoding"` | PostgreSQL 连接串 |
+| `db_schema` | str | `"l1"` | 本层 schema |
+| `redis_url` | str | `"redis://127.0.0.1:6379/0"` | Redis（限流/配额共享状态） |
 | `trace_dir` | str | `"./traces"` | Trace JSONL 目录 |
 | `admin_token` | str | `""` | 管理面主令牌；留空则 `/admin/*` 仅允许 loopback |
 
@@ -58,7 +60,9 @@
 | `AICODING_GATEWAY_CONFIG` | TOML 配置路径 |
 | `AICODING_GATEWAY_HOST` | `server.host` |
 | `AICODING_GATEWAY_PORT` | `server.port`（非整数抛 `ConfigError`） |
-| `AICODING_GATEWAY_DB` | `server.db_path` |
+| `AICODING_L1_DATABASE_URL` | `server.database_url`（兜底 `AICODING_DATABASE_URL`） |
+| `AICODING_L1_DB_SCHEMA` | `server.db_schema` |
+| `AICODING_REDIS_URL` | `server.redis_url` |
 | `AICODING_TRACE_DIR` | `server.trace_dir`（同时影响 Trace 落盘） |
 | `AICODING_ADMIN_TOKEN` | `server.admin_token` |
 
@@ -70,8 +74,8 @@
 
 ## TOML 与 DB 所有权
 
-- `python -m gateway check`：`Store.init_schema()` 幂等建表；`seed_backends` 以 `INSERT OR IGNORE` 仅插入 DB 中不存在的后端名，**同名保留 DB 值**。
+- `python -m gateway check`：`Store.verify_schema()` 校验 Flyway 已迁移；`seed_backends` 以 `ON CONFLICT (name) DO NOTHING` 仅插入 DB 中不存在的后端名，**同名保留 DB 值**。
 - seed 之后 DB 是运行态真相源；改后端用 `PUT /admin/backends`（原子替换）或 `python -m gateway backends set`。
-- 冷却状态与 RPM 计数只在内存，重启清零；日配额与用量来自 SQLite，重启保留。
+- 冷却状态在内存（重启清零）；RPM/配额计数在 Redis 共享；日配额与用量来自 PostgreSQL，重启保留。
 
 表结构详见 [`database-schema.md`](database-schema.md)。

@@ -192,8 +192,10 @@ class GatewayConfig:
                 s.port = int(values["AICODING_GATEWAY_PORT"])
             except ValueError as exc:
                 raise ConfigError("AICODING_GATEWAY_PORT 必须是整数") from exc
-        if values.get("AICODING_L1_DATABASE_URL"):
-            s.database_url = values["AICODING_L1_DATABASE_URL"]
+        # 统一变量 AICODING_DATABASE_URL 作为兜底；层专属变量优先
+        db_url = values.get("AICODING_L1_DATABASE_URL") or values.get("AICODING_DATABASE_URL")
+        if db_url:
+            s.database_url = db_url
         if values.get("AICODING_L1_DB_SCHEMA"):
             s.db_schema = values["AICODING_L1_DB_SCHEMA"]
         if values.get("AICODING_REDIS_URL"):

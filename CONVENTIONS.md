@@ -9,10 +9,10 @@
 - **docstring**：每个模块首行一句中文说明职责；公开函数写清输入、输出与副作用（是否写 DB / DNS 调用 / 发 HTTP）。
 - **命名**：模块/函数 `snake_case`，类 `PascalCase`，常量 `UPPER_SNAKE`；私有实现前缀 `_`。
 - **异步边界**：HTTP 调用（`httpx.AsyncClient`）与 FastAPI 路由全部 `async def`；
-  SQLite 访问同步实现（MVP 单进程可接受），封在 `store/` 内，不在路由里写 SQL。
+  PostgreSQL 访问经 `psycopg` 连接池同步实现，统一封在 `store/` 内，不在路由里写 SQL。
 - **无隐式全局状态**：config、store、router、ratelimiter 都通过实例注入 `create_app`；
   模块级只允许只读常量与无状态纯函数。
-- **依赖白名单**：运行期仅 `fastapi / uvicorn / httpx / pydantic` + 标准库（`sqlite3`、`tomllib`、`hashlib`、`secrets`、`asyncio`）。
+- **依赖白名单**：运行期 `fastapi / uvicorn / httpx / pydantic / psycopg / psycopg_pool / redis` + 标准库（`tomllib`、`hashlib`、`secrets`、`asyncio`）。
   禁止 torch / transformers / tokenizers / 现成网关框架（LiteLLM、OneAPI、Kong 等）。
 - **错误处理**：对外错误统一 OpenAI 错误体（`{"error": {"message", "type", "code"}}`）与明确状态码；
   内部不变量用 `assert`；禁止裸吞异常（catch 后必须记账或记录日志）。
@@ -22,7 +22,7 @@
 
 - 使用 `pytest`，`pytest.ini` 已设 `pythonpath = .`；从仓库根运行 `.venv/bin/python -m pytest -q`。
 - 测试文件 `tests/test_<模块名>.py`，与 `gateway/` 下模块对应；每个文件配 `conftest.py` fixture
-  提供临时 SQLite（`tmp_path`）与 `TestClient`（`fastapi.testclient`）。
+  提供 PostgreSQL 测试 schema（`l1_test`）与 Redis 测试库，以及 `TestClient`（`fastapi.testclient`）。
 - **后端测试不打真实网络**：用 `httpx.MockTransport` 或本地 stub ASGI app 模拟 L0 / Ollama / 云端；
   L0 真实集成另放 `tests/test_integration_l0.py`，L0 未启动时 `pytest.skip`。
 - **断言类型**（按优先级）：
@@ -53,14 +53,14 @@
 - **按阶段提交**：每完成一个 P 阶段做一次提交，提交前必须
   1. `.venv/bin/python -m pytest -q` 全绿；
   2. `git status --short` 无意外产物（`.venv/`、`data/`、`traces/`、`gateway.toml`、`__pycache__/` 均被忽略）。
-- 不提交密钥、`gateway.toml` 真实凭据、SQLite 数据文件、benchmark 原始 JSON 大数据。
+- 不提交密钥、`gateway.toml` 真实凭据、benchmark 原始 JSON 大数据。
 
 ## 5. 阶段完成定义（DoD）
 
 | 阶段 | 必须存在 | 必须通过的验证 |
 |---|---|---|
 | P0 | 子 git、`ARCHITECTURE.md`、`CONVENTIONS.md`、`task_plan.md`、`findings.md`、`progress.md`、`docs/` | 子仓库提交完成；父仓库 clean |
-| P1 | `.venv`、`gateway/config.py`、`gateway/store/sqlite.py`、`gateway/__main__.py` | `python -m gateway check`；Store 建表 + CRUD 单测 |
+| P1 | `.venv`、`gateway/config.py`、`gateway/store/postgres.py`、`gateway/__main__.py` | `python -m gateway check`；Store CRUD 单测（PostgreSQL 测试 schema） |
 | P2 | `gateway/backends/*`、`gateway/core/router.py`、`/v1/models` | 同一网关按模型名分别路由到 L0 / Ollama / 云端的 mock 测试全绿 |
 | P3 | `gateway/core/auth.py`、`gateway/core/ratelimit.py` | 无 Key/错 Key 401；吊销立即失效；RPM 429；每日配额 429 |
 | P4 | `gateway/api/*`、`docs/config.example.toml` | 非流式 + SSE 流式透传；X-Trace-Id 透传；Trace JSONL 落盘 |
