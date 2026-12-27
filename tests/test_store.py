@@ -1,17 +1,12 @@
-"""SQLite Store 测试：建表、后端 seed/替换、Key CRUD、usage 查询与聚合。"""
+"""PostgreSQL Store 测试：schema 校验、后端 seed/替换、Key CRUD、usage 查询与聚合。"""
 from __future__ import annotations
 
 import pytest
 
 from gateway.config import BackendConfig
-from gateway.store.sqlite import ApiKeyRecord, BackendRecord, Store, UsageRecord, utc_day_start_iso
+from gateway.store.postgres import ApiKeyRecord, BackendRecord, Store, UsageRecord, utc_day_start_iso
 
 
-@pytest.fixture()
-def store(tmp_path):
-    s = Store(str(tmp_path / "gateway.db"))
-    s.init_schema()
-    return s
 
 
 def _backend(name="b1", priority=10, models=("m1",)):
@@ -23,11 +18,9 @@ def _backend(name="b1", priority=10, models=("m1",)):
     )
 
 
-def test_init_schema_idempotent(tmp_path):
-    s = Store(str(tmp_path / "gateway.db"))
-    s.init_schema()
-    s.init_schema()
-    assert s.list_backends() == []
+def test_schema_verified(store):
+    store.verify_schema()
+    assert store.list_backends() == []
 
 
 def test_seed_backends_only_inserts_missing(store):

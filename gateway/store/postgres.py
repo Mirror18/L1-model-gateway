@@ -1,15 +1,21 @@
-"""SQLite 持久化：api_keys / backends / usage 三张表的初始化与 CRUD/聚合。"""
+"""PostgreSQL 持久化：api_keys / backends / usage 三张表（schema 由 Flyway 管理）。"""
 from __future__ import annotations
 
 import json
 import os
-import sqlite3
-from contextlib import contextmanager
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Iterator
+from typing import Any
+
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
 
 from gateway.config import BackendConfig
+
+DEFAULT_DATABASE_URL = "postgresql://aicoding:aicoding@127.0.0.1:55432/aicoding"
+DEFAULT_DB_SCHEMA = "l1"
 
 
 def utc_now_iso() -> str:
@@ -188,115 +194,106 @@ _GROUP_COLUMNS = {
     "tenant": "tenant",
     "model": "requested_model",
     "backend": "backend",
-    "day": "substr(ts, 1, 10)",
+    "day": "left(ts, 10)",
 }
 
 
-class Store:
-    """SQLite 存储门面：每次操作独立连接，WAL 模式，线程安全（单进程 MVP 足够）。"""
-
-    def __init__(self, db_path: str) -> None:
-        self.db_path = db_path
-
-    @contextmanager
-    def _conn(self) -> Iterator[sqlite3.Connection]:
-        if self.db_path != ":memory:":
-            parent = os.path.dirname(os.path.abspath(self.db_path))
-            os.makedirs(parent, exist_ok=True)
-        conn = sqlite3.connect(self.db_path, timeout=5.0)
-        conn.row_factory = sqlite3.Row
+def _json_value(value: Any) -> Any:
+    if isinstance(value, str):
         try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+            return json.loads(value)
+        except json.JSONDecodeError:
+            return value
+    return value
 
-    def init_schema(self) -> None:
-        """建立三张表与索引；可重复调用。"""
-        with self._conn() as conn:
-            if self.db_path != ":memory:":
-                conn.execute("PRAGMA journal_mode=WAL")
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS api_keys (
-                    id TEXT PRIMARY KEY,
-                    key_hash TEXT NOT NULL UNIQUE,
-                    prefix TEXT NOT NULL,
-                    tenant TEXT NOT NULL,
-                    name TEXT NOT NULL DEFAULT '',
-                    rpm_limit INTEGER NOT NULL DEFAULT 60,
-                    daily_token_quota INTEGER NOT NULL DEFAULT 1000000,
-                    status TEXT NOT NULL DEFAULT 'active',
-                    created_at TEXT NOT NULL,
-                    revoked_at TEXT
-                );
-                CREATE TABLE IF NOT EXISTS backends (
-                    name TEXT PRIMARY KEY,
-                    type TEXT NOT NULL DEFAULT 'openai',
-                    base_url TEXT NOT NULL,
-                    api_key TEXT NOT NULL DEFAULT '',
-                    api_key_env TEXT NOT NULL DEFAULT '',
-                    models TEXT NOT NULL DEFAULT '[]',
-                    model_map TEXT NOT NULL DEFAULT '{}',
-                    priority INTEGER NOT NULL DEFAULT 100,
-                    timeout_s REAL NOT NULL DEFAULT 60.0,
-                    price_input_per_1m_usd REAL NOT NULL DEFAULT 0.0,
-                    price_output_per_1m_usd REAL NOT NULL DEFAULT 0.0,
-                    enabled INTEGER NOT NULL DEFAULT 1
-                );
-                CREATE TABLE IF NOT EXISTS usage (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    ts TEXT NOT NULL,
-                    trace_id TEXT NOT NULL,
-                    key_id TEXT NOT NULL,
-                    tenant TEXT NOT NULL,
-                    requested_model TEXT NOT NULL,
-                    upstream_model TEXT NOT NULL,
-                    backend TEXT NOT NULL,
-                    prompt_tokens INTEGER NOT NULL DEFAULT 0,
-                    completion_tokens INTEGER NOT NULL DEFAULT 0,
-                    latency_ms REAL NOT NULL DEFAULT 0.0,
-                    ttft_ms REAL,
-                    status TEXT NOT NULL DEFAULT 'ok',
-                    error TEXT,
-                    cost_usd REAL NOT NULL DEFAULT 0.0,
-                    attempts INTEGER NOT NULL DEFAULT 1,
-                    stream INTEGER NOT NULL DEFAULT 0
-                );
-                CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage(ts);
-                CREATE INDEX IF NOT EXISTS idx_usage_key_ts ON usage(key_id, ts);
-                CREATE INDEX IF NOT EXISTS idx_usage_tenant_ts ON usage(tenant, ts);
-                """
+
+class Store:
+    """PostgreSQL 存储门面：连接池 + schema 由 Flyway 迁移管理。"""
+
+    _instances: "weakref.WeakSet[Store]" = weakref.WeakSet()
+
+    def __init__(
+        self,
+        database_url: str | None = None,
+        *,
+        schema: str | None = None,
+        min_size: int = 1,
+        max_size: int = 8,
+    ) -> None:
+        self.database_url = database_url or os.environ.get(
+            "AICODING_L1_DATABASE_URL", DEFAULT_DATABASE_URL
+        )
+        self.schema = schema or os.environ.get("AICODING_L1_DB_SCHEMA", DEFAULT_DB_SCHEMA)
+        self._pool = ConnectionPool(
+            conninfo=self.database_url,
+            min_size=min_size,
+            max_size=max_size,
+            kwargs={
+                "options": f"-c search_path={self.schema},public",
+                "row_factory": dict_row,
+            },
+            open=True,
+        )
+        self._pool.wait()
+        Store._instances.add(self)
+
+    def close(self) -> None:
+        """关闭连接池（幂等）。"""
+        pool = getattr(self, "_pool", None)
+        if pool is not None:
+            pool.close()
+            self._pool = None
+
+    def __enter__(self) -> "Store":
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.close()
+
+    def verify_schema(self) -> None:
+        """确认 schema 已由 Flyway 初始化；未迁移时给出明确错误。"""
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                """SELECT to_regclass(%s) AS api_keys,
+                          to_regclass(%s) AS backends,
+                          to_regclass(%s) AS usage""",
+                (
+                    f"{self.schema}.api_keys",
+                    f"{self.schema}.backends",
+                    f"{self.schema}.usage",
+                ),
+            ).fetchone()
+        if not row or any(row.get(name) is None for name in ("api_keys", "backends", "usage")):
+            raise RuntimeError(
+                f"schema {self.schema!r} 尚未迁移，请先执行 ./scripts/db-migrate.sh"
             )
 
     # ------------------------------------------------------------------ backends
     def seed_backends(self, backends: list[BackendConfig]) -> int:
         """把 TOML 后端 seed 进 DB：仅插入 DB 中不存在的 name，返回新插入数量。"""
         inserted = 0
-        with self._conn() as conn:
+        with self._pool.connection() as conn:
             for b in backends:
                 rec = BackendRecord.from_config(b)
                 cur = conn.execute(
-                    """INSERT OR IGNORE INTO backends
+                    """INSERT INTO backends
                        (name, type, base_url, api_key, api_key_env, models, model_map,
                         priority, timeout_s, price_input_per_1m_usd, price_output_per_1m_usd, enabled)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (name) DO NOTHING""",
                     (
                         rec.name,
                         rec.type,
                         rec.base_url,
                         rec.api_key,
                         rec.api_key_env,
-                        json.dumps(rec.models, ensure_ascii=False),
-                        json.dumps(rec.model_map, ensure_ascii=False),
+                        Jsonb(rec.models),
+                        Jsonb(rec.model_map),
                         rec.priority,
                         rec.timeout_s,
                         rec.price_input_per_1m_usd,
                         rec.price_output_per_1m_usd,
-                        int(rec.enabled),
+                        rec.enabled,
                     ),
                 )
                 inserted += cur.rowcount
@@ -304,39 +301,40 @@ class Store:
 
     def replace_backends(self, backends: list[BackendRecord]) -> None:
         """原子替换全部后端（PUT /admin/backends 语义）。"""
-        with self._conn() as conn:
-            conn.execute("DELETE FROM backends")
-            for rec in backends:
-                conn.execute(
-                    """INSERT INTO backends
-                       (name, type, base_url, api_key, api_key_env, models, model_map,
-                        priority, timeout_s, price_input_per_1m_usd, price_output_per_1m_usd, enabled)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        rec.name,
-                        rec.type,
-                        rec.base_url,
-                        rec.api_key,
-                        rec.api_key_env,
-                        json.dumps(rec.models, ensure_ascii=False),
-                        json.dumps(rec.model_map, ensure_ascii=False),
-                        rec.priority,
-                        rec.timeout_s,
-                        rec.price_input_per_1m_usd,
-                        rec.price_output_per_1m_usd,
-                        int(rec.enabled),
-                    ),
-                )
+        with self._pool.connection() as conn:
+            with conn.transaction():
+                conn.execute("DELETE FROM backends")
+                for rec in backends:
+                    conn.execute(
+                        """INSERT INTO backends
+                           (name, type, base_url, api_key, api_key_env, models, model_map,
+                            priority, timeout_s, price_input_per_1m_usd, price_output_per_1m_usd, enabled)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                        (
+                            rec.name,
+                            rec.type,
+                            rec.base_url,
+                            rec.api_key,
+                            rec.api_key_env,
+                            Jsonb(rec.models),
+                            Jsonb(rec.model_map),
+                            rec.priority,
+                            rec.timeout_s,
+                            rec.price_input_per_1m_usd,
+                            rec.price_output_per_1m_usd,
+                            rec.enabled,
+                        ),
+                    )
 
-    def _row_to_backend(self, row: sqlite3.Row) -> BackendRecord:
+    def _row_to_backend(self, row: dict[str, Any]) -> BackendRecord:
         return BackendRecord(
             name=row["name"],
             type=row["type"],
             base_url=row["base_url"],
             api_key=row["api_key"],
             api_key_env=row["api_key_env"],
-            models=json.loads(row["models"]),
-            model_map=json.loads(row["model_map"]),
+            models=_json_value(row["models"]) or [],
+            model_map=_json_value(row["model_map"]) or {},
             priority=row["priority"],
             timeout_s=row["timeout_s"],
             price_input_per_1m_usd=row["price_input_per_1m_usd"],
@@ -346,14 +344,14 @@ class Store:
 
     def list_backends(self) -> list[BackendRecord]:
         """返回全部后端，按 (priority, name) 排序。"""
-        with self._conn() as conn:
+        with self._pool.connection() as conn:
             rows = conn.execute("SELECT * FROM backends ORDER BY priority, name").fetchall()
         return [self._row_to_backend(r) for r in rows]
 
     def get_backend(self, name: str) -> BackendRecord | None:
         """按 name 查后端。"""
-        with self._conn() as conn:
-            row = conn.execute("SELECT * FROM backends WHERE name = ?", (name,)).fetchone()
+        with self._pool.connection() as conn:
+            row = conn.execute("SELECT * FROM backends WHERE name = %s", (name,)).fetchone()
         return self._row_to_backend(row) if row else None
 
     # ------------------------------------------------------------------ api keys
@@ -361,12 +359,12 @@ class Store:
         """插入一条 Key 记录。"""
         if not record.created_at:
             record.created_at = utc_now_iso()
-        with self._conn() as conn:
+        with self._pool.connection() as conn:
             conn.execute(
                 """INSERT INTO api_keys
                    (id, key_hash, prefix, tenant, name, rpm_limit, daily_token_quota,
                     status, created_at, revoked_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (
                     record.id,
                     record.key_hash,
@@ -381,7 +379,7 @@ class Store:
                 ),
             )
 
-    def _row_to_key(self, row: sqlite3.Row) -> ApiKeyRecord:
+    def _row_to_key(self, row: dict[str, Any]) -> ApiKeyRecord:
         return ApiKeyRecord(
             id=row["id"],
             key_hash=row["key_hash"],
@@ -397,22 +395,24 @@ class Store:
 
     def get_key_by_hash(self, key_hash: str) -> ApiKeyRecord | None:
         """按哈希查询 Key。"""
-        with self._conn() as conn:
-            row = conn.execute("SELECT * FROM api_keys WHERE key_hash = ?", (key_hash,)).fetchone()
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM api_keys WHERE key_hash = %s", (key_hash,)
+            ).fetchone()
         return self._row_to_key(row) if row else None
 
     def get_key_by_id(self, key_id: str) -> ApiKeyRecord | None:
         """按 id 查询 Key。"""
-        with self._conn() as conn:
-            row = conn.execute("SELECT * FROM api_keys WHERE id = ?", (key_id,)).fetchone()
+        with self._pool.connection() as conn:
+            row = conn.execute("SELECT * FROM api_keys WHERE id = %s", (key_id,)).fetchone()
         return self._row_to_key(row) if row else None
 
     def list_keys(self, tenant: str | None = None) -> list[ApiKeyRecord]:
         """列出 Key（可按 tenant 过滤），按创建时间倒序。"""
-        with self._conn() as conn:
+        with self._pool.connection() as conn:
             if tenant:
                 rows = conn.execute(
-                    "SELECT * FROM api_keys WHERE tenant = ? ORDER BY created_at DESC, id DESC",
+                    "SELECT * FROM api_keys WHERE tenant = %s ORDER BY created_at DESC, id DESC",
                     (tenant,),
                 ).fetchall()
             else:
@@ -424,27 +424,31 @@ class Store:
     def revoke_key(self, key_id: str) -> bool:
         """吊销 Key（幂等：已吊销返回 True）；不存在返回 False。"""
         now = utc_now_iso()
-        with self._conn() as conn:
-            row = conn.execute("SELECT status FROM api_keys WHERE id = ?", (key_id,)).fetchone()
-            if row is None:
-                return False
-            if row["status"] != "revoked":
-                conn.execute(
-                    "UPDATE api_keys SET status = 'revoked', revoked_at = ? WHERE id = ?",
-                    (now, key_id),
-                )
-            return True
+        with self._pool.connection() as conn:
+            with conn.transaction():
+                row = conn.execute(
+                    "SELECT status FROM api_keys WHERE id = %s FOR UPDATE", (key_id,)
+                ).fetchone()
+                if row is None:
+                    return False
+                if row["status"] != "revoked":
+                    conn.execute(
+                        "UPDATE api_keys SET status = 'revoked', revoked_at = %s WHERE id = %s",
+                        (now, key_id),
+                    )
+        return True
 
     # ------------------------------------------------------------------ usage
     def insert_usage(self, record: UsageRecord) -> int:
         """追加一条 usage 记录，返回自增 id。"""
-        with self._conn() as conn:
-            cur = conn.execute(
+        with self._pool.connection() as conn:
+            row = conn.execute(
                 """INSERT INTO usage
                    (ts, trace_id, key_id, tenant, requested_model, upstream_model, backend,
                     prompt_tokens, completion_tokens, latency_ms, ttft_ms, status, error,
                     cost_usd, attempts, stream)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   RETURNING id""",
                 (
                     record.ts,
                     record.trace_id,
@@ -461,18 +465,18 @@ class Store:
                     record.error,
                     record.cost_usd,
                     record.attempts,
-                    int(record.stream),
+                    record.stream,
                 ),
-            )
-            record.id = int(cur.lastrowid)
+            ).fetchone()
+            record.id = int(row["id"])
         return record.id
 
     def sum_tokens_since(self, key_id: str, since_iso: str) -> int:
         """某 Key 自 since_iso 起的 prompt+completion token 总量（日配额用）。"""
-        with self._conn() as conn:
+        with self._pool.connection() as conn:
             row = conn.execute(
                 """SELECT COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total
-                   FROM usage WHERE key_id = ? AND ts >= ?""",
+                   FROM usage WHERE key_id = %s AND ts >= %s""",
                 (key_id, since_iso),
             ).fetchone()
         return int(row["total"])
@@ -496,18 +500,18 @@ class Store:
             ("backend", backend),
         ):
             if value:
-                clauses.append(f"{_USAGE_FILTER_COLUMNS[name]} = ?")
+                clauses.append(f"{_USAGE_FILTER_COLUMNS[name]} = %s")
                 params.append(value)
         if since:
-            clauses.append("ts >= ?")
+            clauses.append("ts >= %s")
             params.append(since)
         if until:
-            clauses.append("ts <= ?")
+            clauses.append("ts <= %s")
             params.append(until)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
 
-    def _row_to_usage(self, row: sqlite3.Row) -> UsageRecord:
+    def _row_to_usage(self, row: dict[str, Any]) -> UsageRecord:
         return UsageRecord(
             id=row["id"],
             ts=row["ts"],
@@ -544,9 +548,9 @@ class Store:
         where, params = self._usage_where(
             key_id=key_id, tenant=tenant, model=model, backend=backend, since=since, until=until
         )
-        with self._conn() as conn:
+        with self._pool.connection() as conn:
             rows = conn.execute(
-                f"SELECT * FROM usage {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                f"SELECT * FROM usage {where} ORDER BY id DESC LIMIT %s OFFSET %s",
                 (*params, limit, offset),
             ).fetchall()
         return [self._row_to_usage(r) for r in rows]
@@ -565,7 +569,7 @@ class Store:
         where, params = self._usage_where(
             key_id=key_id, tenant=tenant, model=model, backend=backend, since=since, until=until
         )
-        with self._conn() as conn:
+        with self._pool.connection() as conn:
             row = conn.execute(
                 f"""SELECT COUNT(*) AS requests,
                            COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
@@ -604,7 +608,7 @@ class Store:
         where, params = self._usage_where(
             key_id=key_id, tenant=tenant, model=model, backend=backend, since=since, until=until
         )
-        with self._conn() as conn:
+        with self._pool.connection() as conn:
             rows = conn.execute(
                 f"""SELECT {expr} AS grp,
                            COUNT(*) AS requests,

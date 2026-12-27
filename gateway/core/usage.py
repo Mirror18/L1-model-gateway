@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from gateway.core.cost import compute_cost
-from gateway.store.sqlite import BackendRecord, Store, UsageRecord, utc_now_iso
+from gateway.store.postgres import BackendRecord, Store, UsageRecord, utc_now_iso
 
 
 def record_usage(

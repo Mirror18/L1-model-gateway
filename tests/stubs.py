@@ -7,7 +7,7 @@ from typing import Any, AsyncIterator, Callable
 from gateway.backends.base import BackendError
 from gateway.config import BackendConfig, RoutingConfig
 from gateway.core.router import Router
-from gateway.store.sqlite import BackendRecord, Store
+from gateway.store.postgres import BackendRecord, Store
 
 
 def sse_event(obj: Any) -> str:
@@ -121,8 +121,12 @@ class FakeClient:
 
 def make_store(tmp_path, backends: list[BackendConfig]) -> Store:
     """建临时 DB 并 seed 后端。"""
-    store = Store(str(tmp_path / "gateway.db"))
-    store.init_schema()
+    from tests.conftest import TEST_DB_URL, TEST_SCHEMA
+
+    store = Store(TEST_DB_URL, schema=TEST_SCHEMA)
+    store.verify_schema()
+    with store._pool.connection() as conn:
+        conn.execute("DELETE FROM backends")
     store.seed_backends(backends)
     return store
 

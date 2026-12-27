@@ -5,8 +5,11 @@
 [server]
 host = "127.0.0.1"
 port = 8100
-# 存储（SQLite）
-db_path = "data/gateway.db"
+# 存储（PostgreSQL；schema 由 Flyway 迁移管理）
+database_url = "postgresql://aicoding:aicoding@127.0.0.1:55432/aicoding"
+db_schema = "l1"
+# Redis（限流/配额共享状态）
+redis_url = "redis://127.0.0.1:6379/0"
 # Trace 目录（也可用环境变量 AICODING_TRACE_DIR 覆盖）
 trace_dir = "./traces"
 # 管理 API 主令牌；留空则仅允许 loopback 访问 /admin/*

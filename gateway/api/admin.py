@@ -12,7 +12,7 @@ from gateway.api.context import AppContext
 from gateway.config import ConfigError, validate_backend
 from gateway.core import auth
 from gateway.core.router import GatewayError
-from gateway.store.sqlite import BackendRecord
+from gateway.store.postgres import BackendRecord
 
 router = APIRouter(prefix="/admin")
 

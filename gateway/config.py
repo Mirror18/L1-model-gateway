@@ -12,13 +12,33 @@ class ConfigError(ValueError):
     """配置缺失或非法时抛出。"""
 
 
+def _dotenv_values(path: Path | None = None) -> dict[str, str]:
+    """读取层根目录 .env 作为本地兜底默认值（不覆盖已存在的进程环境变量）。"""
+    env_file = path or (Path(__file__).resolve().parents[1] / ".env")
+    values: dict[str, str] = {}
+    if not env_file.is_file():
+        return values
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key:
+            values[key] = value
+    return values
+
+
 @dataclass
 class ServerConfig:
     """HTTP 服务与存储/追踪路径配置。"""
 
     host: str = "127.0.0.1"
     port: int = 8100
-    db_path: str = "data/gateway.db"
+    database_url: str = "postgresql://aicoding:aicoding@127.0.0.1:55432/aicoding"
+    db_schema: str = "l1"
+    redis_url: str = "redis://127.0.0.1:6379/0"
     trace_dir: str = "./traces"
     admin_token: str = ""
 
@@ -82,14 +102,17 @@ class GatewayConfig:
         path 解析顺序：参数 > AICODING_GATEWAY_CONFIG > ./gateway.toml（存在才读）。
         显式传入/环境变量指定的文件不存在时抛 ConfigError；默认路径不存在返回默认配置。
         """
-        env_path = os.environ.get("AICODING_GATEWAY_CONFIG")
+        dotenv = _dotenv_values()
+        env_path = os.environ.get("AICODING_GATEWAY_CONFIG") or dotenv.get(
+            "AICODING_GATEWAY_CONFIG"
+        )
         explicit = path is not None or bool(env_path)
         raw_path = Path(path or env_path or "gateway.toml")
         if not raw_path.exists():
             if explicit:
                 raise ConfigError(f"配置文件不存在: {raw_path}")
             cfg = cls()
-            return cls._with_env(cfg)
+            return cls._with_env(cfg, {**dotenv, **os.environ})
         try:
             with raw_path.open("rb") as f:
                 data = tomllib.load(f)
@@ -108,7 +131,14 @@ class GatewayConfig:
         server = ServerConfig(
             host=str(server_raw.get("host", "127.0.0.1")),
             port=int(server_raw.get("port", 8100)),
-            db_path=str(server_raw.get("db_path", "data/gateway.db")),
+            database_url=str(
+                server_raw.get(
+                    "database_url",
+                    "postgresql://aicoding:aicoding@127.0.0.1:55432/aicoding",
+                )
+            ),
+            db_schema=str(server_raw.get("db_schema", "l1")),
+            redis_url=str(server_raw.get("redis_url", "redis://127.0.0.1:6379/0")),
             trace_dir=str(server_raw.get("trace_dir", "./traces")),
             admin_token=str(server_raw.get("admin_token", "")),
         )
@@ -151,22 +181,27 @@ class GatewayConfig:
         return cfg
 
     @classmethod
-    def _with_env(cls, cfg: "GatewayConfig") -> "GatewayConfig":
+    def _with_env(cls, cfg: "GatewayConfig", env: dict[str, str] | None = None) -> "GatewayConfig":
         """应用 AICODING_* 环境变量覆盖（按字段覆盖服务配置）。"""
+        values = os.environ if env is None else env
         s = cfg.server
-        if os.environ.get("AICODING_GATEWAY_HOST"):
-            s.host = os.environ["AICODING_GATEWAY_HOST"]
-        if os.environ.get("AICODING_GATEWAY_PORT"):
+        if values.get("AICODING_GATEWAY_HOST"):
+            s.host = values["AICODING_GATEWAY_HOST"]
+        if values.get("AICODING_GATEWAY_PORT"):
             try:
-                s.port = int(os.environ["AICODING_GATEWAY_PORT"])
+                s.port = int(values["AICODING_GATEWAY_PORT"])
             except ValueError as exc:
                 raise ConfigError("AICODING_GATEWAY_PORT 必须是整数") from exc
-        if os.environ.get("AICODING_GATEWAY_DB"):
-            s.db_path = os.environ["AICODING_GATEWAY_DB"]
-        if os.environ.get("AICODING_TRACE_DIR"):
-            s.trace_dir = os.environ["AICODING_TRACE_DIR"]
-        if os.environ.get("AICODING_ADMIN_TOKEN"):
-            s.admin_token = os.environ["AICODING_ADMIN_TOKEN"]
+        if values.get("AICODING_L1_DATABASE_URL"):
+            s.database_url = values["AICODING_L1_DATABASE_URL"]
+        if values.get("AICODING_L1_DB_SCHEMA"):
+            s.db_schema = values["AICODING_L1_DB_SCHEMA"]
+        if values.get("AICODING_REDIS_URL"):
+            s.redis_url = values["AICODING_REDIS_URL"]
+        if values.get("AICODING_TRACE_DIR"):
+            s.trace_dir = values["AICODING_TRACE_DIR"]
+        if values.get("AICODING_ADMIN_TOKEN"):
+            s.admin_token = values["AICODING_ADMIN_TOKEN"]
         validate_config(cfg)
         return cfg
 
@@ -196,6 +231,12 @@ def validate_backend(backend: BackendConfig) -> None:
 
 def validate_config(cfg: GatewayConfig) -> None:
     """校验整体配置，非法抛 ConfigError。"""
+    if not cfg.server.database_url.startswith(("postgresql://", "postgres://")):
+        raise ConfigError(f"database_url 必须是 PostgreSQL 连接串: {cfg.server.database_url!r}")
+    if not cfg.server.db_schema or not cfg.server.db_schema.replace("_", "").isalnum():
+        raise ConfigError(f"db_schema 非法: {cfg.server.db_schema!r}")
+    if not cfg.server.redis_url.startswith(("redis://", "rediss://")):
+        raise ConfigError(f"redis_url 必须是 redis:// 连接串: {cfg.server.redis_url!r}")
     if not (0 < cfg.server.port < 65536):
         raise ConfigError(f"非法端口: {cfg.server.port}")
     if cfg.limits.default_reserve_tokens <= 0:

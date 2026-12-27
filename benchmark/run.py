@@ -50,7 +50,9 @@ def _write_config(tmpdir: Path, direct_url: str, model: str) -> Path:
 [server]
 host = "127.0.0.1"
 port = 8100
-db_path = "{(tmpdir / 'gateway.db').as_posix()}"
+database_url = "postgresql://aicoding:aicoding@127.0.0.1:55432/aicoding"
+db_schema = "l1"
+redis_url = "redis://127.0.0.1:6379/0"
 trace_dir = "{(tmpdir / 'traces').as_posix()}"
 admin_token = "bench-admin"
 

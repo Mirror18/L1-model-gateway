@@ -12,6 +12,7 @@ from gateway.api.app import create_app
 from gateway.backends.base import BackendError
 from gateway.config import GatewayConfig
 from tests.stubs import FakeClient, backend, default_completion, default_stream_events, sse_event
+from tests.conftest import TEST_DB_URL, TEST_REDIS_URL, TEST_SCHEMA
 
 ADMIN = {"Authorization": "Bearer admin-secret"}
 CHAT_BODY = {"model": "qwen3-0.6b", "messages": [{"role": "user", "content": "hi"}]}
@@ -28,7 +29,9 @@ def make_env(
 ):
     raw = {
         "server": {
-            "db_path": str(tmp_path / "gateway.db"),
+            "database_url": TEST_DB_URL,
+            "db_schema": TEST_SCHEMA,
+            "redis_url": TEST_REDIS_URL,
             "trace_dir": str(tmp_path / "traces"),
             "admin_token": admin_token,
         },

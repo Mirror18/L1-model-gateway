@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from gateway.api.app import create_app
 from gateway.config import GatewayConfig
+from tests.conftest import TEST_DB_URL, TEST_REDIS_URL, TEST_SCHEMA
 
 L0_HEALTH_URL = "http://127.0.0.1:8000/healthz"
 ADMIN = {"Authorization": "Bearer admin-secret"}
@@ -22,14 +23,19 @@ def _l0_available() -> bool:
         return False
 
 
-pytestmark = pytest.mark.skipif(not _l0_available(), reason="L0 引擎未在 127.0.0.1:8000 运行")
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.skipif(not _l0_available(), reason="L0 引擎未在 127.0.0.1:8000 运行"),
+]
 
 
 def _make_client(tmp_path: Path) -> tuple[TestClient, GatewayConfig, dict[str, str]]:
     cfg = GatewayConfig.from_dict(
         {
             "server": {
-                "db_path": str(tmp_path / "gateway.db"),
+                "database_url": TEST_DB_URL,
+                "db_schema": TEST_SCHEMA,
+                "redis_url": TEST_REDIS_URL,
                 "trace_dir": str(tmp_path / "traces"),
                 "admin_token": "admin-secret",
             },

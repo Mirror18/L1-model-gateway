@@ -4,14 +4,9 @@ from __future__ import annotations
 import pytest
 
 from gateway.core import auth
-from gateway.store.sqlite import Store
+from gateway.store.postgres import Store
 
 
-@pytest.fixture()
-def store(tmp_path):
-    s = Store(str(tmp_path / "gateway.db"))
-    s.init_schema()
-    return s
 
 
 def test_issue_verify_revoke(store):

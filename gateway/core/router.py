@@ -9,7 +9,7 @@ from typing import Any, AsyncIterator, Callable
 from gateway.backends.base import BackendClient, BackendError
 from gateway.backends.openai_compat import OpenAICompatClient
 from gateway.config import RoutingConfig
-from gateway.store.sqlite import BackendRecord, Store
+from gateway.store.postgres import BackendRecord, Store
 
 
 class GatewayError(Exception):

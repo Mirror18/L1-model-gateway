@@ -18,8 +18,7 @@ gateway.toml
 benchmark-results/
 benchmark/results.json
 
-# 环境与密钥
-.env
+# 环境与密钥（.env 作为本地兜底默认值入库；本地覆盖用 .env.local 等忽略）
 .env.*
 *.key
 secrets/

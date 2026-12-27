@@ -229,7 +229,7 @@ async def test_stream_no_fallback_on_400(tmp_path):
 
 @pytest.mark.asyncio
 async def test_refresh_reuses_clients_and_closes_removed(tmp_path):
-    from gateway.store.sqlite import BackendRecord
+    from gateway.store.postgres import BackendRecord
 
     b1 = backend("a", ["m"])
     b2 = backend("b", ["m"])

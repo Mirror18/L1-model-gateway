@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 
-from gateway.store.sqlite import ApiKeyRecord, Store, utc_now_iso
+from gateway.store.postgres import ApiKeyRecord, Store, utc_now_iso
 
 KEY_PREFIX = "sk-aic-"
 

@@ -11,7 +11,7 @@ from gateway.api import admin, openai
 from gateway.api.context import AppContext
 from gateway.core.ratelimit import RateLimiter
 from gateway.core.router import GatewayError, Router
-from gateway.store.sqlite import Store
+from gateway.store.postgres import Store
 
 
 def create_app(
@@ -23,13 +23,17 @@ def create_app(
 ) -> FastAPI:
     """创建 FastAPI 应用：初始化 schema、seed 后端、注入依赖。
 
-    测试可传 store / client_factory / clock 替换真实 SQLite 与后端客户端。
+    测试可传 store / client_factory / clock 替换真实 PostgreSQL 与后端客户端。
     """
-    store = store or Store(config.server.db_path)
-    store.init_schema()
+    owns_store = store is None
+    store = store or Store(config.server.database_url, schema=config.server.db_schema)
+    store.verify_schema()
     store.seed_backends(config.backends)
 
-    limiter = RateLimiter(rpm_window_s=config.limits.rpm_window_s)
+    limiter = RateLimiter(
+        redis_url=config.server.redis_url,
+        rpm_window_s=config.limits.rpm_window_s,
+    )
     router_kwargs: dict[str, Any] = {}
     if client_factory is not None:
         router_kwargs["client_factory"] = client_factory
@@ -43,6 +47,9 @@ def create_app(
     async def lifespan(app: FastAPI):
         yield
         await ctx.router.aclose()
+        limiter.close()
+        if owns_store:
+            store.close()
 
     app = FastAPI(title="L1 Model Gateway", version="0.1.0", lifespan=lifespan)
     app.state.ctx = ctx

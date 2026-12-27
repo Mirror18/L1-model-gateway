@@ -7,7 +7,7 @@ import sys
 from typing import Any
 
 from gateway.config import ConfigError, GatewayConfig
-from gateway.store.sqlite import Store
+from gateway.store.postgres import Store
 
 
 def _load_config(args: argparse.Namespace) -> GatewayConfig:
@@ -17,8 +17,8 @@ def _load_config(args: argparse.Namespace) -> GatewayConfig:
 def _cmd_check(args: argparse.Namespace) -> int:
     """校验配置、初始化数据库 schema 并 seed 后端。"""
     cfg = _load_config(args)
-    store = Store(cfg.server.db_path)
-    store.init_schema()
+    store = Store(cfg.server.database_url, schema=cfg.server.db_schema)
+    store.verify_schema()
     seeded = store.seed_backends(cfg.backends)
     backends = store.list_backends()
     summary: dict[str, Any] = {
@@ -26,7 +26,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
         "config": cfg.source_path or "(defaults)",
         "host": cfg.server.host,
         "port": cfg.server.port,
-        "db_path": cfg.server.db_path,
+        "database_url": cfg.server.database_url,
+        "db_schema": cfg.server.db_schema,
         "trace_dir": cfg.server.trace_dir,
         "admin_token_set": bool(cfg.server.admin_token),
         "seeded_backends": seeded,
@@ -43,6 +44,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         ],
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
+    store.close()
     return 0
 
 
@@ -65,8 +67,8 @@ def _cmd_keys(args: argparse.Namespace) -> int:
     from gateway.core import auth
 
     cfg = _load_config(args)
-    store = Store(cfg.server.db_path)
-    store.init_schema()
+    store = Store(cfg.server.database_url, schema=cfg.server.db_schema)
+    store.verify_schema()
     if args.keys_cmd == "create":
         record, plaintext = auth.issue_key(
             store,
@@ -78,26 +80,31 @@ def _cmd_keys(args: argparse.Namespace) -> int:
         out = record.public_dict()
         out["key"] = plaintext
         print(json.dumps(out, ensure_ascii=False, indent=2))
+        store.close()
         return 0
     if args.keys_cmd == "list":
         keys = [k.public_dict() for k in store.list_keys(tenant=args.tenant)]
         print(json.dumps({"keys": keys}, ensure_ascii=False, indent=2))
+        store.close()
         return 0
     if args.keys_cmd == "revoke":
         ok = auth.revoke_key(store, args.key_id)
         if not ok:
             print(f"key 不存在: {args.key_id}", file=sys.stderr)
+            store.close()
             return 1
         print(json.dumps({"id": args.key_id, "status": "revoked"}, ensure_ascii=False))
+        store.close()
         return 0
+    store.close()
     return 2
 
 
 def _cmd_usage(args: argparse.Namespace) -> int:
     """查询用量明细/聚合。"""
     cfg = _load_config(args)
-    store = Store(cfg.server.db_path)
-    store.init_schema()
+    store = Store(cfg.server.database_url, schema=cfg.server.db_schema)
+    store.verify_schema()
     filters: dict[str, Any] = {
         "key_id": args.key_id,
         "tenant": args.tenant,
@@ -116,14 +123,15 @@ def _cmd_usage(args: argparse.Namespace) -> int:
         ]
         payload = {"summary": store.usage_summary(**filters), "items": items}
     print(json.dumps(payload, ensure_ascii=False, indent=2))
+    store.close()
     return 0
 
 
 def _cmd_costs(args: argparse.Namespace) -> int:
     """查询成本聚合。"""
     cfg = _load_config(args)
-    store = Store(cfg.server.db_path)
-    store.init_schema()
+    store = Store(cfg.server.database_url, schema=cfg.server.db_schema)
+    store.verify_schema()
     filters: dict[str, Any] = {
         "key_id": args.key_id,
         "tenant": args.tenant,
@@ -140,30 +148,34 @@ def _cmd_costs(args: argparse.Namespace) -> int:
         "rows": rows,
     }
     print(json.dumps(payload, ensure_ascii=False, indent=2))
+    store.close()
     return 0
 
 
 def _cmd_backends(args: argparse.Namespace) -> int:
     """列出后端或用 JSON 文件替换后端列表。"""
-    from gateway.store.sqlite import BackendRecord
+    from gateway.store.postgres import BackendRecord
 
     cfg = _load_config(args)
-    store = Store(cfg.server.db_path)
-    store.init_schema()
+    store = Store(cfg.server.database_url, schema=cfg.server.db_schema)
+    store.verify_schema()
     if args.backends_cmd == "list":
         payload = {"backends": [b.public_dict() for b in store.list_backends()]}
         print(json.dumps(payload, ensure_ascii=False, indent=2))
+        store.close()
         return 0
     if args.backends_cmd == "set":
         try:
             raw = json.load(open(args.file, encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             print(f"读取后端 JSON 失败: {exc}", file=sys.stderr)
+            store.close()
             return 1
         if isinstance(raw, dict) and "backends" in raw:
             raw = raw["backends"]
         if not isinstance(raw, list):
             print("后端 JSON 必须是数组（或 {\"backends\": [...]}）", file=sys.stderr)
+            store.close()
             return 1
         records = []
         for item in raw:
@@ -189,13 +201,16 @@ def _cmd_backends(args: argparse.Namespace) -> int:
         names = [r.name for r in records]
         if len(set(names)) != len(names):
             print(f"后端名称重复: {names}", file=sys.stderr)
+            store.close()
             return 1
         for r in records:
             validate_backend(r.to_config())
         store.replace_backends(records)
         payload = {"backends": [b.public_dict() for b in store.list_backends()]}
         print(json.dumps(payload, ensure_ascii=False, indent=2))
+        store.close()
         return 0
+    store.close()
     return 2
 
 

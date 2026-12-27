@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from gateway.config import GatewayConfig
 from gateway.core.ratelimit import RateLimiter
 from gateway.core.router import Router
-from gateway.store.sqlite import Store
+from gateway.store.postgres import Store
 
 
 @dataclass

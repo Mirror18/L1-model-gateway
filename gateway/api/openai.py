@@ -15,7 +15,7 @@ from gateway.api.trace import emit_llm_event, generate_span_id, generate_trace_i
 from gateway.core import auth
 from gateway.core.router import GatewayError, StreamSession
 from gateway.core.usage import record_usage
-from gateway.store.sqlite import ApiKeyRecord, utc_day_start_iso
+from gateway.store.postgres import ApiKeyRecord, utc_day_start_iso
 
 router = APIRouter()
 

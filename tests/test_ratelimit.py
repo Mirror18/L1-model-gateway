@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from gateway.core.ratelimit import RateLimiter
+from tests.conftest import TEST_REDIS_URL
 
 
 def test_rpm_sliding_window_and_retry_after():
     now = [100.0]
-    limiter = RateLimiter(rpm_window_s=60, clock=lambda: now[0])
+    limiter = RateLimiter(redis_url=TEST_REDIS_URL, rpm_window_s=60, clock=lambda: now[0])
     assert limiter.check_rpm("k1", 2) == (True, 0.0)
     now[0] = 110.0
     assert limiter.check_rpm("k1", 2) == (True, 0.0)
@@ -21,13 +22,13 @@ def test_rpm_sliding_window_and_retry_after():
 
 
 def test_rpm_limit_zero_means_unlimited():
-    limiter = RateLimiter(rpm_window_s=60, clock=lambda: 1.0)
+    limiter = RateLimiter(redis_url=TEST_REDIS_URL, rpm_window_s=60, clock=lambda: 1.0)
     for _ in range(100):
         assert limiter.check_rpm("k1", 0) == (True, 0.0)
 
 
 def test_quota_reserve_prevents_concurrent_oversell():
-    limiter = RateLimiter(clock=lambda: 0.0)
+    limiter = RateLimiter(redis_url=TEST_REDIS_URL, clock=lambda: 0.0)
     today = "2026-12-26"
     # 配额 1000，已用 0：两个并发请求各预扣 600，第二个必须被拒
     ok1, amt1 = limiter.reserve_quota(
@@ -48,7 +49,7 @@ def test_quota_reserve_prevents_concurrent_oversell():
 
 
 def test_quota_reserve_clamped_and_day_rollover():
-    limiter = RateLimiter(clock=lambda: 0.0)
+    limiter = RateLimiter(redis_url=TEST_REDIS_URL, clock=lambda: 0.0)
     today = "2026-12-26"
     # reserve 大于配额时按配额预扣，仍可放行第一个请求
     ok, amt = limiter.reserve_quota(
@@ -72,7 +73,7 @@ def test_quota_reserve_clamped_and_day_rollover():
 
 
 def test_quota_zero_means_unlimited():
-    limiter = RateLimiter(clock=lambda: 0.0)
+    limiter = RateLimiter(redis_url=TEST_REDIS_URL, clock=lambda: 0.0)
     ok, amt = limiter.reserve_quota(
         "k1", quota=0, used_today=999999, reserve_tokens=512, today="2026-12-26"
     )

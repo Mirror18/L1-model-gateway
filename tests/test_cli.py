@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from gateway.__main__ import main
+from tests.conftest import TEST_DB_URL, TEST_REDIS_URL, TEST_SCHEMA
 
 
 def _write_cfg(tmp_path: Path) -> Path:
@@ -12,7 +13,9 @@ def _write_cfg(tmp_path: Path) -> Path:
     cfg.write_text(
         f"""
 [server]
-db_path = "{(tmp_path / 'gateway.db').as_posix()}"
+database_url = "{TEST_DB_URL}"
+db_schema = "{TEST_SCHEMA}"
+redis_url = "{TEST_REDIS_URL}"
 trace_dir = "{(tmp_path / 'traces').as_posix()}"
 admin_token = "cli-admin"
 
