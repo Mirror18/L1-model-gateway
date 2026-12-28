@@ -247,6 +247,10 @@ class GatewayConfig:
                 s.admin_token = _v("admin-token")
             if _v("jwt-secret") and not values.get("AICODING_L1_JWT_SECRET"):
                 s.jwt_secret = _v("jwt-secret")
+            if _v("database.url") and not (values.get("AICODING_L1_DATABASE_URL") or values.get("AICODING_DATABASE_URL")):
+                s.database_url = _v("database.url")
+            if _v("redis.url") and not values.get("AICODING_REDIS_URL"):
+                s.redis_url = _v("redis.url")
             if _v("limits.default-reserve-tokens"):
                 try: cfg.limits.default_reserve_tokens = int(_v("limits.default-reserve-tokens"))
                 except ValueError: pass
