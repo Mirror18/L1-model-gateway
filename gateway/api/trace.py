@@ -33,7 +33,19 @@ def resolve_trace_path(trace_dir: str | None = None) -> Path:
 
 
 def append_trace_event(event: dict[str, Any], path: Path | None = None) -> None:
-    """向 JSONL 追加一条事件；写入失败只告警，不影响业务返回。"""
+    """写一条 Trace 事件：db 模式直写 PG traces.spans，否则追加 JSONL。"""
+    if os.environ.get("AICODING_TRACE_BACKEND", "file").lower() == "db":
+        try:
+            import sys as _sys
+            _root = str(Path(__file__).resolve().parents[3])
+            if _root not in _sys.path:
+                _sys.path.insert(0, _root)
+            from platform_bridge.trace_client import write_event
+            write_event(event)
+            return
+        except Exception as exc:  # noqa: BLE001
+            print(f"[WARN] event=degrade component=trace_db reason=insert_failed fallback=none trace_id={event.get('trace_id')} error={exc}", file=sys.stderr)
+            return
     target = path or resolve_trace_path()
     try:
         target.parent.mkdir(parents=True, exist_ok=True)

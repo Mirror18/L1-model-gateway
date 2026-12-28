@@ -1,6 +1,12 @@
 """管理 API：/admin/keys、/admin/usage、/admin/costs、/admin/backends（CRUD + 探活）、/admin/backend-presets、/admin/traces。"""
 from __future__ import annotations
 
+import os as _os, sys as _sys
+from pathlib import Path as _Path
+_root = str(_Path(__file__).resolve().parents[3])
+if _root not in _sys.path: _sys.path.insert(0, _root)
+from platform_bridge.audit_client import from_request as _audit_from_request
+
 import secrets
 from typing import Any, Literal
 
@@ -188,6 +194,7 @@ async def create_key(request: Request, body: KeyCreateRequest) -> Response:
     )
     payload = record.public_dict()
     payload["key"] = plaintext
+    _audit_from_request(request, "l1.key.create", resource=record.id)
     return JSONResponse(status_code=201, content=payload)
 
 
@@ -212,6 +219,7 @@ async def revoke_key(request: Request, key_id: str) -> Response:
             error_type="invalid_request_error",
             code="key_not_found",
         )
+    _audit_from_request(request, "l1.key.revoke", resource=key_id)
     return JSONResponse(content={"id": key_id, "status": "revoked"})
 
 
