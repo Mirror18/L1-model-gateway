@@ -102,6 +102,9 @@ def ensure_initial_key(store: Store, plaintext: str | None, *, tenant: str = "de
         tenant=tenant,
         name=name,
         status="active",
+        # 初始开发 Key 服务 L4 入库/检索批量嵌入，60 rpm 会在首次建索引即 429；与平台 JWT 虚拟 Key 同口径
+        rpm_limit=600,
+        daily_token_quota=10_000_000,
         created_at=utc_now_iso(),
     )
     store.create_key(record)
