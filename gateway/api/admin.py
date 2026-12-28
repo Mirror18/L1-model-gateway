@@ -66,6 +66,7 @@ class BackendUpsert(BaseModel):
     context_window: int = 0
     max_output_tokens: int = 0
     model_types: dict[str, str] = Field(default_factory=dict)
+    extra_headers: dict[str, str] = Field(default_factory=dict)
 
 
 class BackendPatch(BaseModel):
@@ -86,6 +87,7 @@ class BackendPatch(BaseModel):
     context_window: int | None = None
     max_output_tokens: int | None = None
     model_types: dict[str, str] | None = None
+    extra_headers: dict[str, str] | None = None
 
 
 def _record_from_upsert(item: BackendUpsert) -> BackendRecord:
@@ -106,6 +108,7 @@ def _record_from_upsert(item: BackendUpsert) -> BackendRecord:
         context_window=item.context_window,
         max_output_tokens=item.max_output_tokens,
         model_types=dict(item.model_types),
+        extra_headers=dict(item.extra_headers),
     )
 
 
@@ -493,6 +496,7 @@ async def patch_backend(request: Request, name: str, body: BackendPatch) -> Resp
         "context_window",
         "max_output_tokens",
         "model_types",
+        "extra_headers",
     ):
         value = getattr(body, field_name)
         if value is not None:

@@ -132,12 +132,14 @@ class Router:
                 base_url=record.base_url,
                 api_key=record.resolved_api_key(),
                 timeout_s=record.timeout_s,
+                extra_headers=dict(getattr(record, "extra_headers", {}) or {}),
             )
         return OpenAICompatClient(
             name=record.name,
             base_url=record.base_url,
             api_key=record.resolved_api_key(),
             timeout_s=record.timeout_s,
+            extra_headers=dict(getattr(record, "extra_headers", {}) or {}),
         )
 
     @staticmethod
@@ -147,6 +149,7 @@ class Router:
             record.base_url,
             record.resolved_api_key(),
             record.timeout_s,
+            tuple(sorted((getattr(record, "extra_headers", {}) or {}).items())),
         )
 
     def refresh(self) -> None:
@@ -376,14 +379,48 @@ class Router:
         trace_id: str | None = None,
         parent_span_id: str | None = None,
     ) -> RouteResult:
-        """非流式路由与回退，最多尝试 routing.max_attempts 个候选后端。"""
-        return await self.post_json(
-            "/chat/completions",
-            payload,
-            requested_model,
-            trace_id=trace_id,
-            parent_span_id=parent_span_id,
-        )
+        """非流式路由与回退，最多尝试 routing.max_attempts 个候选后端。
+
+        chat 走各 client 的 chat_completion（anthropic 渠道在 client 内做协议
+        转换），而非统一 post_json（anthropic 不支持 /chat/completions 端点）。
+        """
+        candidates = self.candidates(requested_model)
+        if not candidates:
+            raise GatewayError(
+                404,
+                f"model not found: {requested_model}",
+                error_type="invalid_request_error",
+                code="model_not_found",
+            )
+        errors: list[dict[str, Any]] = []
+        attempts = 0
+        for backend in candidates[: self._routing.max_attempts]:
+            attempts += 1
+            upstream = self.upstream_model(backend, requested_model)
+            client = self._clients[backend.name]
+            call_payload = dict(payload)
+            call_payload["model"] = upstream
+            try:
+                data = await client.chat_completion(
+                    call_payload,
+                    trace_id=trace_id,
+                    parent_span_id=parent_span_id,
+                )
+            except BackendError as exc:
+                self._record(backend, exc, errors)
+                if not exc.retryable:
+                    self._raise_client_error(exc, errors, attempts)
+                continue
+            self._health_for(backend.name).record_success()
+            return RouteResult(
+                response=data,
+                backend=backend,
+                upstream_model=upstream,
+                attempts=attempts,
+                backend_errors=errors,
+            )
+        self._raise_exhausted(errors, attempts)
+        raise AssertionError("unreachable")
 
     async def post_json(
         self,

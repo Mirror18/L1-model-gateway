@@ -230,6 +230,7 @@ class AnthropicClient:
         api_key: str = "",
         timeout_s: float = 60.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> None:
         self.name = name
         root = base_url.rstrip("/")
@@ -242,6 +243,8 @@ class AnthropicClient:
         }
         if api_key:
             headers["x-api-key"] = api_key
+        if extra_headers:
+            headers.update(extra_headers)
         self._client = httpx.AsyncClient(
             headers=headers,
             timeout=httpx.Timeout(timeout_s),

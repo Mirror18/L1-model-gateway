@@ -84,6 +84,7 @@ class BackendRecord:
     context_window: int = 0
     max_output_tokens: int = 0
     model_types: dict[str, str] = field(default_factory=dict)
+    extra_headers: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_config(cls, b: BackendConfig) -> "BackendRecord":
@@ -105,6 +106,7 @@ class BackendRecord:
             context_window=b.context_window,
             max_output_tokens=b.max_output_tokens,
             model_types=dict(b.model_types),
+            extra_headers=dict(getattr(b, "extra_headers", {}) or {}),
         )
 
     def to_config(self) -> BackendConfig:
@@ -153,6 +155,7 @@ class BackendRecord:
             "context_window": self.context_window,
             "max_output_tokens": self.max_output_tokens,
             "model_types": dict(self.model_types),
+            "extra_headers": dict(self.extra_headers),
         }
 
 
@@ -306,8 +309,8 @@ class Store:
                        (name, type, base_url, api_key, api_key_env, models, model_map,
                         priority, weight, timeout_s, price_input_per_1m_usd,
                         price_output_per_1m_usd, enabled, context_window,
-                        max_output_tokens, model_types)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        max_output_tokens, model_types, extra_headers)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                        ON CONFLICT (name) DO NOTHING""",
                     (
                         rec.name,
@@ -326,6 +329,7 @@ class Store:
                         rec.context_window,
                         rec.max_output_tokens,
                         Jsonb(rec.model_types),
+                Jsonb(rec.extra_headers),
                     ),
                 )
                 inserted += cur.rowcount
@@ -357,6 +361,7 @@ class Store:
             context_window=int(row.get("context_window") or 0),
             max_output_tokens=int(row.get("max_output_tokens") or 0),
             model_types=_json_value(row.get("model_types")) or {},
+            extra_headers=_json_value(row.get("extra_headers")) or {},
         )
 
     def list_backends(self) -> list[BackendRecord]:
@@ -378,8 +383,8 @@ class Store:
                (name, type, base_url, api_key, api_key_env, models, model_map,
                 priority, weight, timeout_s, price_input_per_1m_usd,
                 price_output_per_1m_usd, enabled, context_window,
-                max_output_tokens, model_types)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                max_output_tokens, model_types, extra_headers)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
             (
                 rec.name,
                 rec.type,
@@ -397,6 +402,7 @@ class Store:
                 rec.context_window,
                 rec.max_output_tokens,
                 Jsonb(rec.model_types),
+                Jsonb(rec.extra_headers),
             ),
         )
 
@@ -408,8 +414,8 @@ class Store:
                    (name, type, base_url, api_key, api_key_env, models, model_map,
                     priority, weight, timeout_s, price_input_per_1m_usd,
                     price_output_per_1m_usd, enabled, context_window,
-                    max_output_tokens, model_types)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    max_output_tokens, model_types, extra_headers)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (name) DO NOTHING""",
                 (
                     rec.name,
@@ -428,6 +434,7 @@ class Store:
                     rec.context_window,
                     rec.max_output_tokens,
                     Jsonb(rec.model_types),
+                Jsonb(rec.extra_headers),
                 ),
             )
             return cur.rowcount > 0
@@ -440,7 +447,7 @@ class Store:
                        api_key_env = %s, models = %s, model_map = %s, priority = %s,
                        weight = %s, timeout_s = %s, price_input_per_1m_usd = %s,
                        price_output_per_1m_usd = %s, enabled = %s, context_window = %s,
-                       max_output_tokens = %s, model_types = %s
+                       max_output_tokens = %s, model_types = %s, extra_headers = %s
                    WHERE name = %s""",
                 (
                     rec.type,
@@ -458,6 +465,7 @@ class Store:
                     rec.context_window,
                     rec.max_output_tokens,
                     Jsonb(rec.model_types),
+                    Jsonb(rec.extra_headers),
                     rec.name,
                 ),
             )

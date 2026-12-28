@@ -98,6 +98,8 @@ class BackendConfig:
     context_window: int = 0
     max_output_tokens: int = 0
     model_types: dict[str, str] = field(default_factory=dict)
+    # 额外请求头（如 opencode-go 的 x-opencode-session / x-opencode-client）
+    extra_headers: dict[str, str] = field(default_factory=dict)
 
     def resolved_api_key(self) -> str:
         """返回实际调用使用的密钥：优先环境变量，其次显式 api_key。"""
@@ -231,6 +233,12 @@ class GatewayConfig:
             s.trace_dir = values["AICODING_TRACE_DIR"]
         if values.get("AICODING_ADMIN_TOKEN"):
             s.admin_token = values["AICODING_ADMIN_TOKEN"]
+        if "AICODING_BACKEND_EXTRA_HEADERS" in values:
+            import json as _json
+            try:
+                s.extra_headers = _json.loads(values["AICODING_BACKEND_EXTRA_HEADERS"])
+            except Exception:
+                pass
         validate_config(cfg)
         return cfg
 
