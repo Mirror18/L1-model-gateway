@@ -34,6 +34,15 @@ def create_app(
     store = store or Store(config.server.database_url, schema=config.server.db_schema)
     store.verify_schema()
     store.seed_backends(config.backends)
+    if getattr(config.server, "initial_key", ""):
+        from gateway.core.auth import ensure_initial_key
+        initial = ensure_initial_key(store, config.server.initial_key)
+        if initial is not None:
+            import logging
+            logging.getLogger(__name__).info(
+                "event=init_data component=l1_gateway action=create_initial_api_key key_id=%s tenant=%s first_run=true",
+                initial.id, initial.tenant,
+            )
 
     limiter = RateLimiter(
         redis_url=config.server.redis_url,

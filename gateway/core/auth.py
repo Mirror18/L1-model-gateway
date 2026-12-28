@@ -86,6 +86,28 @@ def issue_key(
     return record, plaintext
 
 
+def ensure_initial_key(store: Store, plaintext: str | None, *, tenant: str = "default",
+                       name: str = "initial") -> ApiKeyRecord | None:
+    """首次运行初始化 API Key：仅当 api_keys 为空时写入给定明文 Key（只落 SHA-256 摘要）。"""
+    if not plaintext:
+        return None
+    if store.count_keys() > 0:
+        return None
+    if not plaintext.startswith(KEY_PREFIX):
+        raise ValueError(f"初始 API Key 必须以 {KEY_PREFIX} 开头")
+    record = ApiKeyRecord(
+        id=f"key_init_{secrets.token_hex(6)}",
+        key_hash=hash_key(plaintext),
+        prefix=plaintext[:12],
+        tenant=tenant,
+        name=name,
+        status="active",
+        created_at=utc_now_iso(),
+    )
+    store.create_key(record)
+    return record
+
+
 def verify_key(
     store: Store,
     plaintext: str | None,

@@ -59,6 +59,8 @@ class ServerConfig:
     admin_token: str = ""
     # 平台 JWT 密钥（与 api-gateway / auth-service 共享）；设置后 /v1/* 数据面兼容平台登录 JWT
     jwt_secret: str = ""
+    # 首次运行初始化 API Key（仅 l1.api_keys 为空时写入；后续在 L1 管理面吊销/签发）
+    initial_key: str = ""
 
 
 @dataclass
@@ -167,6 +169,7 @@ class GatewayConfig:
             trace_dir=str(server_raw.get("trace_dir", "./traces")),
             admin_token=str(server_raw.get("admin_token", "")),
             jwt_secret=str(server_raw.get("jwt_secret", "")),
+            initial_key=str(server_raw.get("initial_key", "")),
         )
         limits = LimitsConfig(
             default_reserve_tokens=int(limits_raw.get("default_reserve_tokens", 512)),
@@ -251,6 +254,8 @@ class GatewayConfig:
                 s.database_url = _v("database.url")
             if _v("redis.url") and not values.get("AICODING_REDIS_URL"):
                 s.redis_url = _v("redis.url")
+            if _v("initial-key") and not values.get("AICODING_GATEWAY_KEY"):
+                s.initial_key = _v("initial-key")
             if _v("limits.default-reserve-tokens"):
                 try: cfg.limits.default_reserve_tokens = int(_v("limits.default-reserve-tokens"))
                 except ValueError: pass
@@ -283,6 +288,8 @@ class GatewayConfig:
             s.admin_token = values["AICODING_ADMIN_TOKEN"]
         if values.get("AICODING_L1_JWT_SECRET"):
             s.jwt_secret = values["AICODING_L1_JWT_SECRET"]
+        if values.get("AICODING_GATEWAY_KEY"):
+            s.initial_key = values["AICODING_GATEWAY_KEY"]
         if "AICODING_BACKEND_EXTRA_HEADERS" in values:
             import json as _json
             try:

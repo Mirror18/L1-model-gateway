@@ -511,6 +511,12 @@ class Store:
             return cur.rowcount > 0
 
     # ------------------------------------------------------------------ api keys
+    def count_keys(self) -> int:
+        """返回 api_keys 表全部记录数（用于首次运行初始化判断）。"""
+        with self._pool.connection() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM api_keys").fetchone()
+        return int(row["cnt"] if row is not None else 0)
+
     def create_key(self, record: ApiKeyRecord) -> None:
         """插入一条 Key 记录。"""
         if not record.created_at:
