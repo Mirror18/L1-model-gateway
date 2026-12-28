@@ -212,11 +212,52 @@ class GatewayConfig:
         validate_config(cfg)
         return cfg
 
+    @staticmethod
+    def _nacos_values() -> dict[str, object]:
+        """微服务模式读取 Nacos l1.yaml（未配置 Nacos 返回空字典）。"""
+        if not os.environ.get("AICODING_NACOS_SERVER", "").strip():
+            return {}
+        import sys
+        from pathlib import Path as _Path
+
+        _root = str(_Path(__file__).resolve().parents[2])
+        if _root not in sys.path:
+            sys.path.insert(0, _root)
+        from platform_bridge import nacos_config
+
+        return nacos_config.load("l1-gateway")
+
     @classmethod
     def _with_env(cls, cfg: "GatewayConfig", env: dict[str, str] | None = None) -> "GatewayConfig":
         """应用 AICODING_* 环境变量覆盖（按字段覆盖服务配置）。"""
         values = os.environ if env is None else env
         s = cfg.server
+        # 配置中心（Nacos l1.yaml）：env 未显式设置时覆盖 TOML/默认值（优先级 env > Nacos > TOML/default）
+        nc = cls._nacos_values()
+        if nc:
+            def _v(key):
+                val = nc.get("aicoding." + key)
+                return None if val is None else str(val)
+            if _v("server.port") and not values.get("AICODING_GATEWAY_PORT"):
+                try: s.port = int(_v("server.port"))
+                except ValueError: pass
+            if _v("server.db-schema") and not values.get("AICODING_L1_DB_SCHEMA"):
+                s.db_schema = _v("server.db-schema")
+            if _v("admin-token") and not values.get("AICODING_ADMIN_TOKEN"):
+                s.admin_token = _v("admin-token")
+            if _v("jwt-secret") and not values.get("AICODING_L1_JWT_SECRET"):
+                s.jwt_secret = _v("jwt-secret")
+            if _v("limits.default-reserve-tokens"):
+                try: cfg.limits.default_reserve_tokens = int(_v("limits.default-reserve-tokens"))
+                except ValueError: pass
+            if _v("limits.rpm-window-s"):
+                try: cfg.limits.rpm_window_s = int(_v("limits.rpm-window-s"))
+                except ValueError: pass
+            for field, key in (("allowed_fails", "routing.allowed-fails"), ("fail_window_s", "routing.fail-window-s"),
+                               ("cooldown_s", "routing.cooldown-s"), ("max_attempts", "routing.max-attempts")):
+                if _v(key):
+                    try: setattr(cfg.routing, field, int(_v(key)))
+                    except ValueError: pass
         if values.get("AICODING_GATEWAY_HOST"):
             s.host = values["AICODING_GATEWAY_HOST"]
         if values.get("AICODING_GATEWAY_PORT"):

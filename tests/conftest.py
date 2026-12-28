@@ -11,7 +11,7 @@ TEST_DB_URL = os.environ.get(
     "AICODING_TEST_POSTGRES_URL", "postgresql://aicoding:aicoding@127.0.0.1:55432/aicoding"
 )
 TEST_SCHEMA = "l1_test"
-TEST_REDIS_URL = os.environ.get("AICODING_TEST_REDIS_URL", "redis://127.0.0.1:6379/15")
+TEST_REDIS_URL = os.environ.get("AICODING_TEST_REDIS_URL", "redis://:aicoding-redis@127.0.0.1:6379/15")
 MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
 
 

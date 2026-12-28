@@ -1,10 +1,61 @@
 """全链路 Trace 查询：流式倒序读取 `*.jsonl` 并重组 Span 调用树。"""
 from __future__ import annotations
 
+import json
+import logging
 import os
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
+
+logger = logging.getLogger(__name__)
+
+
+def _trace_db_enabled() -> bool:
+    try:
+        import sys
+
+        root = str(Path(__file__).resolve().parents[2])
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from platform_bridge.trace_client import backend
+
+        return backend() == "db"
+    except Exception:  # noqa: BLE001
+        return os.environ.get("AICODING_TRACE_BACKEND", "file").lower() == "db"
+
+
+def _trace_service_base() -> str:
+    try:
+        import sys
+
+        root = str(Path(__file__).resolve().parents[2])
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from platform_bridge import nacos_config
+
+        value = nacos_config.get("aicoding.trace-query-url", "")
+        if value:
+            return value.rstrip("/")
+    except Exception:  # noqa: BLE001
+        pass
+    return os.environ.get("AICODING_TRACE_QUERY_URL", "http://127.0.0.1:8600/api/traces").rstrip("/")
+
+
+def _http_get_json(url: str) -> dict[str, Any]:
+    req = urllib.request.Request(url, headers={
+        "X-User-Id": "l1-admin",
+        "X-Tenant-Id": "default",
+        "X-Roles": "admin",
+    })
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise RuntimeError(f"trace-service 响应格式异常: {str(payload)[:200]}")
+    return data
 
 
 def resolve_trace_files(trace_dir: str | Path) -> list[Path]:
@@ -61,9 +112,20 @@ def query_trace_events(
     status: str | None = None,
     kind: str | None = None,
 ) -> dict[str, Any]:
-    """流式倒序读取 Trace，按条件过滤并分页（只扫描到需要的位置即停止）。"""
+    """倒序读取 Trace，按条件过滤并分页；db 模式查询 trace-service(PG)，file 模式扫描 JSONL。"""
     limit = max(1, min(int(limit), 1000))
     offset = max(0, int(offset))
+    if _trace_db_enabled():
+        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if trace_id:
+            params["trace_id"] = trace_id
+        if layer:
+            params["layer"] = layer
+        if status:
+            params["status"] = status
+        if kind:
+            params["kind"] = kind
+        return _http_get_json(f"{_trace_service_base()}/events?{urllib.parse.urlencode(params)}")
     files = resolve_trace_files(trace_dir)
     items: list[dict[str, Any]] = []
     matched = 0
@@ -141,11 +203,33 @@ def collect_trace_events(trace_dir: str | Path, trace_id: str) -> list[dict[str,
     return events
 
 
+def _collect_db_events(trace_id: str) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    offset = 0
+    limit = 1000
+    while True:
+        params = {"trace_id": trace_id, "limit": limit, "offset": offset}
+        data = _http_get_json(f"{_trace_service_base()}/events?{urllib.parse.urlencode(params)}")
+        items = data.get("items") or []
+        events.extend(items)
+        if not data.get("has_more") or not items:
+            break
+        offset += len(items)
+    return events
+
+
 def build_span_tree(trace_dir: str | Path, trace_id: str) -> dict[str, Any] | None:
     """把扁平的 Trace 事件按 span_id / parent_id 重组为树状调用拓扑。"""
-    events = collect_trace_events(trace_dir, trace_id)
+    if _trace_db_enabled():
+        events = _collect_db_events(trace_id)
+    else:
+        events = collect_trace_events(trace_dir, trace_id)
     if not events:
         return None
+    return _build_span_tree_from_events(trace_id, events)
+
+
+def _build_span_tree_from_events(trace_id: str, events: list[dict[str, Any]]) -> dict[str, Any]:
     base_ms = min((_ts_to_ms(ev.get("ts")) for ev in events), default=0.0)
 
     nodes: dict[str, dict[str, Any]] = {}

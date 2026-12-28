@@ -32,19 +32,31 @@ def resolve_trace_path(trace_dir: str | None = None) -> Path:
     return path / "trace.jsonl"
 
 
+def _trace_db_enabled() -> bool:
+    try:
+        import sys as _sys
+        _root = str(Path(__file__).resolve().parents[3])
+        if _root not in _sys.path:
+            _sys.path.insert(0, _root)
+        from platform_bridge.trace_client import backend
+        return backend() == "db"
+    except Exception:  # noqa: BLE001
+        return os.environ.get("AICODING_TRACE_BACKEND", "file").lower() == "db"
+
+
 def append_trace_event(event: dict[str, Any], path: Path | None = None) -> None:
-    """写一条 Trace 事件：db 模式直写 PG traces.spans，否则追加 JSONL。"""
-    if os.environ.get("AICODING_TRACE_BACKEND", "file").lower() == "db":
+    """写一条 Trace 事件：Nacos/env 指定 db 模式时写 PG，否则追加 JSONL。"""
+    if _trace_db_enabled():
         try:
             import sys as _sys
             _root = str(Path(__file__).resolve().parents[3])
             if _root not in _sys.path:
                 _sys.path.insert(0, _root)
             from platform_bridge.trace_client import write_event
-            write_event(event)
+            write_event(event, trace_dir=resolve_trace_path().parent)
             return
         except Exception as exc:  # noqa: BLE001
-            print(f"[WARN] event=degrade component=trace_db reason=insert_failed fallback=none trace_id={event.get('trace_id')} error={exc}", file=sys.stderr)
+            print(f"[WARN] event=degrade component=trace_db reason=insert_failed fallback=jsonl trace_id={event.get('trace_id')} error={exc}", file=sys.stderr)
             return
     target = path or resolve_trace_path()
     try:
