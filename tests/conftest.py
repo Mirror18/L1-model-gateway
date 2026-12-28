@@ -23,7 +23,8 @@ def ensure_test_schema() -> None:
             cur.execute(f'CREATE SCHEMA IF NOT EXISTS "{TEST_SCHEMA}"')
             cur.execute(
                 f'DROP TABLE IF EXISTS "{TEST_SCHEMA}".usage, '
-                f'"{TEST_SCHEMA}".api_keys, "{TEST_SCHEMA}".backends CASCADE'
+                f'"{TEST_SCHEMA}".api_keys, "{TEST_SCHEMA}".backends, '
+                f'"{TEST_SCHEMA}".backend_models, "{TEST_SCHEMA}".backend_headers CASCADE'
             )
             for migration in sorted(MIGRATIONS_DIR.glob("V*__*.sql")):
                 sql = migration.read_text(encoding="utf-8").replace("l1.", f"{TEST_SCHEMA}.")
@@ -47,7 +48,8 @@ def _clean_state(_schema_ready) -> None:
     with psycopg.connect(TEST_DB_URL, autocommit=True) as conn:
         conn.execute(
             f'TRUNCATE TABLE "{TEST_SCHEMA}".usage, "{TEST_SCHEMA}".api_keys, '
-            f'"{TEST_SCHEMA}".backends RESTART IDENTITY CASCADE'
+            f'"{TEST_SCHEMA}".backends, "{TEST_SCHEMA}".backend_models, '
+            f'"{TEST_SCHEMA}".backend_headers RESTART IDENTITY CASCADE'
         )
     client = redis.Redis.from_url(TEST_REDIS_URL)
     client.flushdb()

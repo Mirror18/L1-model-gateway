@@ -1,4 +1,8 @@
-"""限流与配额预扣（Redis 共享状态）：每 Key RPM 滑动窗口 + 当日 token 配额在途预留。"""
+"""限流与配额预扣（Redis 共享状态）：每 Key RPM 滑动窗口 + 当日 token 配额在途预留。
+
+兜底政策：**硬失败**。Redis 不可用时抛出 RateLimitUnavailableError（上层转 503），
+不静默放开限流，也不回落本地内存计数（避免多实例口径分裂）。
+"""
 from __future__ import annotations
 
 import time
@@ -64,6 +68,10 @@ return remaining
 """
 
 
+class RateLimitUnavailableError(RuntimeError):
+    """Redis 限流/配额存储不可用（硬失败，不静默兜底）。"""
+
+
 class RateLimiter:
     """基于 Redis 的跨进程限流器；限额 <= 0 视为不限。"""
 
@@ -105,10 +113,15 @@ class RateLimiter:
             return True, 0.0
         now = float(self._clock())
         member = f"{now}:{uuid.uuid4().hex}"
-        allowed, retry_after = self._rpm_script(
-            keys=[self._rpm_key(key_id)],
-            args=[now, self.rpm_window_s, limit, member],
-        )
+        try:
+            allowed, retry_after = self._rpm_script(
+                keys=[self._rpm_key(key_id)],
+                args=[now, self.rpm_window_s, limit, member],
+            )
+        except Exception as exc:  # noqa: BLE001 - 硬失败：Redis 不可用不得放开限流
+            raise RateLimitUnavailableError(
+                f"event=degrade component=ratelimit reason=redis_unavailable action=hard_fail: {exc}"
+            ) from exc
         return bool(int(allowed)), max(0.0, float(retry_after))
 
     # ---------------------------------------------------------------- 配额预扣
@@ -130,17 +143,31 @@ class RateLimiter:
         if quota <= 0:
             return True, 0
         amount = max(1, min(reserve_tokens, quota))
-        allowed, reserved = self._reserve_script(
-            keys=[self._quota_key(key_id, today)],
-            args=[quota, used_today, amount],
-        )
+        try:
+            allowed, reserved = self._reserve_script(
+                keys=[self._quota_key(key_id, today)],
+                args=[quota, used_today, amount],
+            )
+        except Exception as exc:  # noqa: BLE001 - 硬失败
+            raise RateLimitUnavailableError(
+                f"event=degrade component=quota_reserve reason=redis_unavailable action=hard_fail: {exc}"
+            ) from exc
         return bool(int(allowed)), int(reserved)
 
     def release_quota(self, key_id: str, amount: int, today: str) -> None:
-        """请求结束（成功或失败）释放预扣。"""
+        """请求结束（成功或失败）释放预扣（释放失败仅告警，不影响已返回的响应）。"""
         if amount <= 0:
             return
-        self._release_script(
-            keys=[self._quota_key(key_id, today)],
-            args=[amount],
-        )
+        import logging
+
+        try:
+            self._release_script(
+                keys=[self._quota_key(key_id, today)],
+                args=[amount],
+            )
+        except Exception as exc:  # noqa: BLE001 - 释放失败只告警（不改变已发出的响应）
+            logging.getLogger(__name__).warning(
+                "event=degrade component=quota_release reason=redis_unavailable "
+                "fallback=ignore amount=%s key_id=%s error=%s",
+                amount, key_id, str(exc)[:200],
+            )

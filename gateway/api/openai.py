@@ -15,6 +15,7 @@ from gateway.api.errors import error_response, gateway_error_response
 from gateway.api.trace import emit_llm_event, generate_span_id, generate_trace_id
 from gateway.core import auth
 from gateway.core.capabilities import candidates_by_kind, models_payload
+from gateway.core.ratelimit import RateLimitUnavailableError
 from gateway.core.router import GatewayError, StreamSession
 from gateway.core.usage import record_usage
 from gateway.store.postgres import ApiKeyRecord, utc_day_start_iso
@@ -330,7 +331,23 @@ async def _relay_json_endpoint(
         )
     model = body["model"]
 
-    allowed, retry_after = ctx.limiter.check_rpm(key.id, key.rpm_limit)
+    try:
+        allowed, retry_after = ctx.limiter.check_rpm(key.id, key.rpm_limit)
+    except RateLimitUnavailableError as exc:
+        logger.error("%s", exc)
+        return _reject(
+            ctx,
+            trace_id=trace_id,
+            span_id=l1_span_id,
+            parent_id=parent_id,
+            key=key,
+            requested_model=model,
+            status_code=503,
+            message="rate limiter unavailable",
+            error_type="server_error",
+            code="dependency_unavailable",
+            latency_ms=_ms_since(start),
+        )
     if not allowed:
         return _reject(
             ctx,
@@ -617,8 +634,25 @@ async def chat_completions(request: Request) -> Response:
         requested_model = body["model"]
         stream = bool(body.get("stream", False))
 
-        # RPM 滑动窗口
-        allowed, retry_after = ctx.limiter.check_rpm(key.id, key.rpm_limit)
+        # RPM 滑动窗口（Redis 不可用硬失败 503）
+        try:
+            allowed, retry_after = ctx.limiter.check_rpm(key.id, key.rpm_limit)
+        except RateLimitUnavailableError as exc:
+            logger.error("%s", exc)
+            return _reject(
+                ctx,
+                trace_id=trace_id,
+                span_id=l1_span_id,
+                parent_id=parent_id,
+                key=key,
+                requested_model=requested_model,
+                status_code=503,
+                message="rate limiter unavailable",
+                error_type="server_error",
+                code="dependency_unavailable",
+                latency_ms=_ms_since(start),
+                stream=stream,
+            )
         if not allowed:
             headers = {"Retry-After": str(max(1, int(retry_after + 0.999)))}
             return _reject(
@@ -686,13 +720,30 @@ async def chat_completions(request: Request) -> Response:
             if isinstance(max_tokens, int) and max_tokens > 0
             else ctx.config.limits.default_reserve_tokens
         )
-        allowed, reserved = ctx.limiter.reserve_quota(
-            key.id,
-            quota=key.daily_token_quota,
-            used_today=used_today,
-            reserve_tokens=reserve_req,
-            today=today,
-        )
+        try:
+            allowed, reserved = ctx.limiter.reserve_quota(
+                key.id,
+                quota=key.daily_token_quota,
+                used_today=used_today,
+                reserve_tokens=reserve_req,
+                today=today,
+            )
+        except RateLimitUnavailableError as exc:
+            logger.error("%s", exc)
+            return _reject(
+                ctx,
+                trace_id=trace_id,
+                span_id=l1_span_id,
+                parent_id=parent_id,
+                key=key,
+                requested_model=requested_model,
+                status_code=503,
+                message="quota store unavailable",
+                error_type="server_error",
+                code="dependency_unavailable",
+                latency_ms=_ms_since(start),
+                stream=stream,
+            )
         if not allowed:
             return _reject(
                 ctx,
