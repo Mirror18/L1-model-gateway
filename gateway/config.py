@@ -57,6 +57,8 @@ class ServerConfig:
     redis_url: str = "redis://127.0.0.1:6379/0"
     trace_dir: str = "./traces"
     admin_token: str = ""
+    # 平台 JWT 密钥（与 api-gateway / auth-service 共享）；设置后 /v1/* 数据面兼容平台登录 JWT
+    jwt_secret: str = ""
 
 
 @dataclass
@@ -164,6 +166,7 @@ class GatewayConfig:
             redis_url=str(server_raw.get("redis_url", "redis://127.0.0.1:6379/0")),
             trace_dir=str(server_raw.get("trace_dir", "./traces")),
             admin_token=str(server_raw.get("admin_token", "")),
+            jwt_secret=str(server_raw.get("jwt_secret", "")),
         )
         limits = LimitsConfig(
             default_reserve_tokens=int(limits_raw.get("default_reserve_tokens", 512)),
@@ -233,6 +236,8 @@ class GatewayConfig:
             s.trace_dir = values["AICODING_TRACE_DIR"]
         if values.get("AICODING_ADMIN_TOKEN"):
             s.admin_token = values["AICODING_ADMIN_TOKEN"]
+        if values.get("AICODING_L1_JWT_SECRET"):
+            s.jwt_secret = values["AICODING_L1_JWT_SECRET"]
         if "AICODING_BACKEND_EXTRA_HEADERS" in values:
             import json as _json
             try:

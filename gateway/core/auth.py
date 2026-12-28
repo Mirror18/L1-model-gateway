@@ -1,12 +1,48 @@
-"""API Key 鉴权：签发、哈希校验、吊销（Key 绑定租户，明文只出现一次）。"""
+"""API Key 鉴权：签发、哈希校验、吊销（Key 绑定租户，明文只出现一次）。
+
+同时支持平台 JWT（经 api-gateway 登录后签发的 HS256 令牌）兼容数据面：
+JWT 仅用于身份识别与归属，不替代 sk-aic- Key 的限流/配额资产；
+通过 `AICODING_L1_JWT_SECRET` 开启，默认关闭以保持独立运行的严格 Key 鉴权。
+"""
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
+import json
 import secrets
 
 from gateway.store.postgres import ApiKeyRecord, Store, utc_now_iso
 
 KEY_PREFIX = "sk-aic-"
+
+
+def parse_jwt_claims(token: str, secret: str) -> dict | None:
+    """校验 HS256 JWT 签名与 exp，返回 claims；非法或过期返回 None（仅标准库实现）。"""
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    header_b64, payload_b64, sig_b64 = parts
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+    try:
+        header = json.loads(base64.urlsafe_b64decode(header_b64 + "=" * (-len(header_b64) % 4)))
+        if header.get("alg") != "HS256":
+            return None
+        expected = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+        actual = base64.urlsafe_b64decode(sig_b64 + "=" * (-len(sig_b64) % 4))
+        if not hmac.compare_digest(expected, actual):
+            return None
+        claims = json.loads(base64.urlsafe_b64decode(payload_b64 + "=" * (-len(payload_b64) % 4)))
+    except (ValueError, UnicodeError, TypeError):
+        return None
+    exp = claims.get("exp")
+    if exp is not None:
+        try:
+            if float(exp) <= __import__("time").time():
+                return None
+        except (TypeError, ValueError):
+            return None
+    return claims if isinstance(claims, dict) else None
 
 
 def generate_plaintext_key() -> str:
@@ -50,14 +86,42 @@ def issue_key(
     return record, plaintext
 
 
-def verify_key(store: Store, plaintext: str | None) -> ApiKeyRecord | None:
-    """实时查库校验 Key：无记录或已吊销返回 None（不缓存，吊销立即生效）。"""
-    if not plaintext or not plaintext.startswith(KEY_PREFIX):
+def verify_key(
+    store: Store,
+    plaintext: str | None,
+    *,
+    jwt_secret: str = "",
+) -> ApiKeyRecord | None:
+    """实时查库校验 Key：无记录或已吊销返回 None（不缓存，吊销立即生效）。
+
+    若设置 jwt_secret 且令牌为平台签发 JWT，则映射为受控的虚拟 Key 记录，
+    使数据面可直接消费登录态；虚拟 Key 不落库、不参与 Key 资产管理，
+    限流/配额使用平台默认宽松口径，避免干扰真实 sk-aic- Key 账本。
+    """
+    if not plaintext:
         return None
-    record = store.get_key_by_hash(hash_key(plaintext))
-    if record is None or record.status != "active":
-        return None
-    return record
+    if plaintext.startswith(KEY_PREFIX):
+        record = store.get_key_by_hash(hash_key(plaintext))
+        if record is None or record.status != "active":
+            return None
+        return record
+    if jwt_secret:
+        claims = parse_jwt_claims(plaintext, jwt_secret)
+        if claims is not None and claims.get("sub"):
+            return ApiKeyRecord(
+                id=f"jwt:{claims['sub']}",
+                key_hash="",
+                prefix="jwt",
+                tenant=str(claims.get("tenant_id") or "default"),
+                name=f"platform-jwt:{claims['sub']}",
+                rpm_limit=600,
+                tpm_limit=0,
+                daily_token_quota=10_000_000,
+                daily_cost_budget_usd=0.0,
+                status="active",
+                created_at=utc_now_iso(),
+            )
+    return None
 
 
 def revoke_key(store: Store, key_id: str) -> bool:

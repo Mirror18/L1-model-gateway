@@ -60,7 +60,10 @@ def create_app(
     _root = str(Path(__file__).resolve().parents[3])
     if _root not in sys.path: sys.path.insert(0, _root)
     from platform_bridge.log_config import install_fastapi_trace_middleware
-    install_fastapi_trace_middleware(app, layer="L1", service="l1-gateway")
+    _traced_app = install_fastapi_trace_middleware(app, layer="L1", service="l1-gateway")
+    if _traced_app is not None:
+        app = _traced_app
+
 
     # 微服务模式（AICODING_CORS_STANDALONE=false）下 CORS 收口到 api-gateway，避免双头
     if os.environ.get("AICODING_CORS_STANDALONE", "true").lower() != "false":

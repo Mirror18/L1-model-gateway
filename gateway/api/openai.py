@@ -192,7 +192,7 @@ def _reject(
 async def list_models(request: Request) -> Response:
     """聚合所有 enabled 后端的对外模型（带 type / context_length / max_output_tokens）。"""
     ctx = _ctx(request)
-    key = auth.verify_key(ctx.store, auth.parse_bearer(request.headers.get("authorization")))
+    key = auth.verify_key(ctx.store, auth.parse_bearer(request.headers.get("authorization")), jwt_secret=ctx.config.server.jwt_secret)
     if key is None:
         return error_response(
             401,
@@ -216,8 +216,8 @@ async def count_tokens(request: Request) -> Response:
     并在响应中标注 estimated=true，同时打 warning 日志（不做静默兜底）。
     """
     ctx = _ctx(request)
-    trace_id = request.headers.get("x-trace-id") or generate_trace_id()
-    key = auth.verify_key(ctx.store, auth.parse_bearer(request.headers.get("authorization")))
+    trace_id = request.headers.get("x-trace-id") or getattr(request.state, "trace_id", None) or generate_trace_id()
+    key = auth.verify_key(ctx.store, auth.parse_bearer(request.headers.get("authorization")), jwt_secret=ctx.config.server.jwt_secret)
     if key is None:
         return error_response(
             401,
@@ -296,12 +296,13 @@ async def _relay_json_endpoint(
 ) -> Response:
     """embeddings / rerank 共用转发器：鉴权 → 按 kind 选候选 → 记账 → Trace → 返回。"""
     ctx = _ctx(request)
-    trace_id = request.headers.get("x-trace-id") or generate_trace_id()
+    trace_id = request.headers.get("x-trace-id") or getattr(request.state, "trace_id", None) or generate_trace_id()
     parent_id = request.headers.get("x-parent-span-id")
     l1_span_id = generate_span_id()
+    request.state.span_id = l1_span_id
     start = time.perf_counter()
 
-    key = auth.verify_key(ctx.store, auth.parse_bearer(request.headers.get("authorization")))
+    key = auth.verify_key(ctx.store, auth.parse_bearer(request.headers.get("authorization")), jwt_secret=ctx.config.server.jwt_secret)
     if key is None:
         return error_response(
             401,
@@ -558,12 +559,13 @@ async def _event_stream(
 async def chat_completions(request: Request) -> Response:
     """鉴权 → RPM/配额预扣 → 路由（回退/冷却）→ 记账 → Trace → 返回。"""
     ctx = _ctx(request)
-    trace_id = request.headers.get("x-trace-id") or generate_trace_id()
+    trace_id = request.headers.get("x-trace-id") or getattr(request.state, "trace_id", None) or generate_trace_id()
     parent_id = request.headers.get("x-parent-span-id")
     l1_span_id = generate_span_id()
+    request.state.span_id = l1_span_id
     start = time.perf_counter()
 
-    key = auth.verify_key(ctx.store, auth.parse_bearer(request.headers.get("authorization")))
+    key = auth.verify_key(ctx.store, auth.parse_bearer(request.headers.get("authorization")), jwt_secret=ctx.config.server.jwt_secret)
     if key is None:
         _trace(
             ctx,
