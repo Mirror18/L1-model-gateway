@@ -1,3 +1,5 @@
+> **历史快照**：本报告数据为 2026-12-26 实测（当时网关使用临时 SQLite）；现存储已统一 PostgreSQL `l1` schema，延迟数据仍具参考性，运行方式见 [`../docs/reference/benchmark.md`](../docs/reference/benchmark.md)。
+
 # L1 网关延迟开销 Benchmark 报告
 
 - 日期：2026-12-26

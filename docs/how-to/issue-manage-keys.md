@@ -38,7 +38,7 @@ curl -s -X POST http://127.0.0.1:8100/admin/keys \
 | 每日 token 配额 | UTC 自然日 `usage` 表聚合 + 内存预扣（缺省按 `limits.default_reserve_tokens=512`，不超过配额本身） | 429 `quota_exceeded` |
 
 `rpm_limit <= 0` 或 `daily_token_quota <= 0` 视为不限。请求在调用后端**之前**做检查，
-完成后在 `finally` 释放预扣并按实际 usage 记账，防止并发大请求超卖。RPM 重启清零，日配额来自 SQLite 不丢。
+完成后在 `finally` 释放预扣并按实际 usage 记账，防止并发大请求超卖。RPM 走 Redis 滑窗（TTL 自动过期），日配额来自 PG `l1.usage` 聚合不丢。
 
 ## 安全注意
 

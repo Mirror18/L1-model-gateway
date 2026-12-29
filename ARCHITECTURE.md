@@ -26,7 +26,7 @@ gateway/core/              网关核心（纯逻辑，与 HTTP / SDK 无关）
         │                 base.py             BackendClient 协议 + 数据类
         │                 openai_compat.py    httpx 客户端（非流式 + SSE）
         └──────────────▶ gateway/store/      持久化（PostgreSQL）           [P1]
-                          postgres.py         keys / backends / usage 三张表（Flyway 管理 l1 schema）
+                          postgres.py         l1 schema 5 张表（api_keys/backends/backend_models/backend_headers/usage，Flyway 管理）
         │
         ▼
 gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游依赖） [P1]
@@ -48,7 +48,7 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 |---|---|---|---|
 | 配置 | `gateway/config.py` | `GatewayConfig.load(path?)`；`BackendConfig`、`ServerConfig`；env 覆盖 | P1 |
 | 入口 | `gateway/__main__.py` | `main()` → `serve` / `check` / `keys` / `usage` / `backends` | P1 |
-| 存储 | `gateway/store/postgres.py` | `Store(db_url, schema=l1)`：`verify_schema`；keys / backends / usage 的 CRUD 与聚合 | P1 |
+| 存储 | `gateway/store/postgres.py` | `Store(db_url, schema=l1)`：`verify_schema`；keys / backends（含子表 models/headers）/ usage 的 CRUD 与聚合 | P1 |
 | 后端协议 | `gateway/backends/base.py` | `BackendClient` 协议：`list_models()`、`chat_completion(payload)`、`chat_completion_stream(payload)`；`BackendError` | P2 |
 | 后端实现 | `gateway/backends/openai_compat.py` | `OpenAICompatClient(base_url, api_key, timeout)`，覆盖 L0 / Ollama / 云端 | P2 |
 | 路由 | `gateway/core/router.py` | `Router.candidates(model)`（按 priority 排序、冷却跳过）、`Router.chat(...)` / `Router.chat_stream(...)`（含 1 级回退）；`BackendHealth` 冷却状态 | P2/P5 |
@@ -126,13 +126,18 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 - 每笔 `usage` 记录**快照** `cost_usd` = `prompt/1e6*input_price + completion/1e6*output_price`；
   后续改价不回溯历史。
 
-### 3.7 持久化模型（PostgreSQL `l1` schema，Flyway 迁移 `migrations/V1__init_schema.sql`）
+### 3.7 持久化模型（PostgreSQL `l1` schema，Flyway 迁移 `migrations/V1–V5`）
 
 | 表 | 关键列 |
 |---|---|
-| `api_keys` | `id`(PK, `key_xxx`), `key_hash`(UNIQUE), `prefix`, `tenant`, `name`, `rpm_limit`, `daily_token_quota`, `status`(active/revoked), `created_at`, `revoked_at` |
-| `backends` | `name`(PK), `type`(openai), `base_url`, `api_key_env`, `api_key`, `models`(JSON), `model_map`(JSON), `priority`, `timeout_s`, `price_input_per_1m_usd`, `price_output_per_1m_usd`, `enabled` |
-| `usage` | `id`(PK autoinc), `ts`, `trace_id`, `key_id`, `tenant`, `requested_model`, `upstream_model`, `backend`, `prompt_tokens`, `completion_tokens`, `latency_ms`, `ttft_ms`, `status`, `error`, `cost_usd`, `attempts`, `stream` |
+| `api_keys` | `id`(PK, `key_xxx`), `key_hash`(UNIQUE), `prefix`, `tenant`, `name`, `rpm_limit`, `tpm_limit`, `daily_token_quota`, `daily_cost_budget_usd`, `status`(active/disabled/revoked), `created_at`, `revoked_at` |
+| `backends` | `name`(PK), `type`(openai/openai_compat/anthropic/gemini/deepseek/l0), `base_url`, `api_key_env`, `api_key`, `priority`, `weight`, `timeout_s`, `price_input_per_1m_usd`, `price_output_per_1m_usd`, `context_window`, `max_output_tokens`, `enabled` |
+| `backend_models` | `backend_name` + `model_name`（唯一）、`alias_name`、`model_type`(chat/embedding/rerank)、`context_window`、`max_output_tokens`、`is_active` |
+| `backend_headers` | `backend_name` + `header_name`（唯一）、`header_value`（渠道专有请求头） |
+| `usage` | `id`(PK autoinc), `ts`, `trace_id`, `key_id`, `tenant`, `requested_model`, `upstream_model`, `backend`, `endpoint`, `prompt_tokens`, `completion_tokens`, `latency_ms`, `ttft_ms`, `status`, `error`, `cost_usd`, `attempts`, `stream` |
+
+- V5 已移除 `backends` 的 4 个 JSONB 列（`models` / `model_map` / `model_types` / `extra_headers`），
+  改由 `backend_models` / `backend_headers` 承载；`BackendRecord` 在仓储层聚合，对外形状不变。
 
 - `usage` 建索引：`(ts)`、`(key_id, ts)`、`(tenant, ts)`，支撑 `/admin/usage`、`/admin/costs` 聚合查询。
 - 后端配置启动时从 TOML **seed** 进 DB（同名已存在则保留 DB 值，`PUT /admin/backends` 改 DB）。
@@ -145,14 +150,14 @@ gateway/config.py          只读配置（TOML + 环境变量覆盖，无上游�
 - 端口 `8100`；`GET /healthz` → `200 {"status":"ok"}`（免鉴权）；`GET /v1/models`、
   `POST /v1/chat/completions` 要求 `Authorization: Bearer <Key>`。
 - 透传上游 `X-Trace-Id`；缺失时生成 `tr_<16hex>` 并下传给后端与响应头。
-- 每请求追加一条 JSONL 到 `$AICODING_TRACE_DIR/trace.jsonl`（默认 `./traces/`），
+- 默认（`file`）每请求追加一条 JSONL 到 `$AICODING_TRACE_DIR/trace.jsonl`（默认 `./traces/`）；`db` 模式直写 PG `traces.spans`/`traces.span_attributes`，
   `layer="L1"`、`kind="llm"`、字段与 `docs/integration.md` 完全一致，
   `attrs` 至少含 `backend`、`upstream_model`、`key_id`、`tenant`、`stream`、`ttft_ms`、`attempts`。
 - 错误响应统一 OpenAI 风格：`{"error": {"message": ..., "type": ..., "code": ...}}`。
 - 配置新增 `[limits]`（`default_reserve_tokens`、`rpm_window_s`）与 `[routing]`（`allowed_fails`、
   `fail_window_s`、`cooldown_s`、`max_attempts`）；字段示例见 `docs/config.example.toml`。
 - 设计决策的成熟项目来源见 `docs/explanation/references.md`。
-- 3 表 DDL、索引、字段字典与保留策略见 `docs/reference/database-schema.md`。
+- 5 表 DDL、迁移与保留策略见 `docs/reference/database-schema.md`。
 
 ## 4. 禁止黑盒（硬约束）
 

@@ -7,7 +7,7 @@
 
 | 命令 | 说明 |
 |---|---|
-| `check` | 校验配置、初始化 SQLite schema、seed TOML 后端，输出 JSON 摘要 |
+| `check` | 校验配置与 PostgreSQL schema（`l1`）、seed TOML 后端，输出 JSON 摘要 |
 | `serve` | 启动 HTTP 服务（`--host` / `--port` 覆盖配置） |
 | `keys create` | 签发 Key（明文只在输出中出现一次） |
 | `keys list` | 列出 Key（`--tenant` 过滤） |

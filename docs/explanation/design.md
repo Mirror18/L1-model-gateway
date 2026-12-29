@@ -52,8 +52,8 @@ Ollama 提供 `/v1/chat/completions`，主流云端也是同协议。因此网�
 
 - Key 明文 `sk-aic-<32 hex>` 只在签发响应里返回一次；DB 存 `sha256` 与 `prefix`（展示用）。
   这是「DB 泄露不等于 Key 泄露」的最小成本做法，且无需可逆加密。
-- 校验时实时查 DB、不缓存：吊销是安全动作，**立即生效优先于省一次内存/数据库查询**。
-  单进程 SQLite 点查在这个量级（MVP、本地/单人部署）不是瓶颈；接入 Redis/Postgres 时缓存才有意义。
+- 校验时实时查 DB、不缓存：吊销是安全动作，**立即生效优先于省一次缓存查询**。
+  `l1.api_keys` 按 `key_hash` 唯一索引点查，本地 PG 延迟可接受；Key 变更频率低，暂不做进程内缓存。
 - `tenant` 绑在 Key 上：上层按租户统计、按 Key 限流都从 Key 推导，客户端无法通过请求体伪造租户。
 - 管理接口与业务接口分离令牌：客户端 Key 不能调 `/admin/*`；`AICODING_ADMIN_TOKEN` 未设置时只允许
   loopback 访问管理接口，保证本地开箱可用，同时在公网部署时强制配置。
@@ -63,7 +63,7 @@ Ollama 提供 `/v1/chat/completions`，主流云端也是同协议。因此网�
 - **RPM**：每 Key 一个滑动窗口（deque 时间戳，窗口 `limits.rpm_window_s` 默认 60s），内存实现，检查在后端调用之前。
   选滑动窗口而非固定桶：避免用户在桶边界打满两倍请求。
 - **每日 token 配额**：已用 token 从 `usage` 表按 UTC 自然日 `SUM(prompt+completion)`。选 DB 聚合而非内存计数器：
-  重启不丢、与用量报表同源、不需要额外的一致性维护；代价是每次 chat 前一次索引 SUM，单进程 SQLite 可接受。
+  重启不丢、与用量报表同源、不需要额外的一致性维护；代价是每次 chat 前一次 `usage` 索引 SUM（现已由 Redis 在途预扣 + PG 聚合组合承担）。
 - **预扣 + 结算（借鉴 one-api `PreConsumeTokenQuota` / `PostConsumeTokenQuota`）**：
   如果只做「请求前查已用、完成后记账」，并发的大请求可以同时通过校验而批量超卖配额。
   因此在内存中维护每 Key 当日的「在途预扣 token」：请求前按 `max_tokens`（未给则用
@@ -103,12 +103,15 @@ Ollama 提供 `/v1/chat/completions`，主流云端也是同协议。因此网�
 - 为什么不采纳 new-api / LiteLLM 的分层定价、缓存计费、表达式定价：MVP 只统计输入/输出 token 线性单价，
   分层与缓存维度字段（`prompt_tokens_details` 等）留待后续迭代。
 
-## 8. 存储：SQLite 三张表
+## 8. 存储：PostgreSQL `l1` schema（5 张表）+ Redis 短期状态
 
-- 选 SQLite（WAL）而不是 PostgreSQL：MVP 单进程，零运维、单文件、有事务和 SQL 聚合，
-  足以支撑 keys / backends / usage 三类查询；避免为了 MVP 引入外部服务依赖。
-- 三张表分工：`api_keys`（身份与限额）、`backends`（运行时可管理配置）、`usage`（不可变事件流）。
+- 存储已统一收口到共享 PostgreSQL（`l1` schema，Flyway `migrations/V1–V5` 管理）；API Key 限额、渠道配置、
+  用量账本都持久化在 PG，缓存/限流/配额在途预扣放 Redis（`aicoding:l1:rpm:*`、`aicoding:l1:quota:*`）。
+- 五张表分工：`api_keys`（身份与限额）、`backends`（渠道主表）、`backend_models`（模型明细/别名/能力）、
+  `backend_headers`（渠道专有请求头）、`usage`（不可变事件流，含 `endpoint` 区分 chat/embedding/rerank）。
   `usage` 只追加、不改写；聚合查询靠 `(ts)` / `(key_id, ts)` / `(tenant, ts)` 索引。
+- 关系化拆分（V5）：从 `backends` 删除 `models` / `model_map` / `model_types` / `extra_headers` 四个 JSONB 列，
+  改由子表承载；`BackendRecord` 在仓储层聚合回原字段，对外 JSON 形状不变。
 - 后端配置「TOML seed + DB 权威」：首次启动把 TOML 里的后端写入 DB（同名已存在则保留 DB 值），
   之后 `PUT /admin/backends` 原子替换 DB 中的后端列表，避免重启时被 TOML 覆盖手动修改。
   对比 LiteLLM 的「文件声明的键归文件、未声明归 DB」双所有权模型：这里选更简单的单所有权，
@@ -116,15 +119,15 @@ Ollama 提供 `/v1/chat/completions`，主流云端也是同协议。因此网�
 - `api_keys` 不存明文，见 §4；管理面字段对齐 LiteLLM virtual key（`rpm_limit` / `daily_token_quota`），
   但不引入 `max_budget` / `budget_duration` 等额外预算维度。
 
-## 9. 追踪：与上层同构的 JSONL
+## 9. 追踪：与上层同构的 Trace 事件（file JSONL / db PG 双模式）
 
 网关的 Trace 事件直接采用父仓库 `docs/integration.md` 的统一格式，`layer="L1"`、`kind="llm"`：
 `trace_id` 继承自上游请求头（缺失则生成），并下传后端与响应头，使 L2→L1→L0 的事件能按 `trace_id`
 串成一棵树。`attrs` 里补网关特有信息（`backend`、`key_id`、`tenant`、`attempts`、`ttft_ms`、`stream`），
 不新增顶层字段，保证 L5 评测读取 Trace 时无需按层分支解析。
 
-- 为什么写文件而不接 OTel：BOUNDARY 明确把 OTel 放在非目标；JSONL 零依赖、天然可读，L5 可直接消费。
-- Trace 写失败不能影响业务返回（与 L0 的处理一致：打警告继续）。
+- 默认 `file` 模式追加 JSONL（零依赖、L5 可直接消费）；微服务/dev-local 由 Nacos 下发 `db`，改走 `platform_bridge.trace_client` 直写 PG `traces.spans` + `traces.span_attributes`。
+- Trace 写失败不能影响业务返回（与 L0 的处理一致：打 `event=degrade` 警告继续）。
 
 ## 10. 明确不做（MVP 之外）与演进方向
 

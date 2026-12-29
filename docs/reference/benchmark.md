@@ -18,7 +18,7 @@ cd /home/mirror/projects/dev/aicoding/L1-model-gateway
 .venv/bin/python benchmark/run.py --samples 5 --out benchmark/results.json
 ```
 
-- 脚本自动生成临时 `gateway.toml`（独立 SQLite 与 trace 目录）、在随机空闲端口启动临时网关、签发
+- 脚本生成临时 `gateway.toml`（共享 PostgreSQL `l1` schema + 临时 trace 目录）、在随机空闲端口启动临时网关、签发
   `rpm_limit=0, daily_token_quota=0`（不限）的测试 Key，测完终止子进程。
 - 输出 JSON 到 `benchmark/results.json`（gitignored）；TTFT 中位数开销 `< --max-overhead-ms`（默认 50ms）时
   退出码 0，否则退出码 1（可接 CI）。
